@@ -11,5 +11,6 @@ interface CanProps {
 
 export function Can({ permission, fallback = null, children }: CanProps) {
 	const role = useAuthStore((s) => s.user?.role);
-	return <>{can(role, permission) ? children : fallback}</>;
+	const granted = useAuthStore((s) => s.user?.permissions);
+	return <>{can(role, permission, granted) ? children : fallback}</>;
 }

@@ -15,7 +15,7 @@ import { PAYMENT_STATUS_OPTIONS } from "../constants";
 import { useAdminPayments } from "../hooks/use-payments";
 import type { AdminPayment } from "../types/payments.types";
 import { AdminPaymentsTable, type PaymentAction } from "./admin-payments-table";
-import { PaymentDetailsDialog, UpdateStatusDialog, ReversePaymentDialog } from "./payment-dialogs";
+import { PaymentDetailsDialog, UpdateStatusDialog, ReversePaymentDialog, MarkDuplicateDialog } from "./payment-dialogs";
 import { RecordPaymentDialog } from "./record-payment-dialog";
 import { ReconcileDialog } from "@/features/wallet/components/reconcile-dialog";
 
@@ -131,6 +131,7 @@ export function PaymentsAdmin() {
 			{reconciling && <ReconcileDialog onClose={() => setReconciling(false)} />}
 			{dialog?.action === "details" && <PaymentDetailsDialog payment={dialog.payment} onClose={close} />}
 			{dialog?.action === "status" && <UpdateStatusDialog payment={dialog.payment} onClose={close} />}
+			{dialog?.action === "duplicate" && <MarkDuplicateDialog payment={dialog.payment} onClose={close} />}
 			{dialog?.action === "reverse" && <ReversePaymentDialog payment={dialog.payment} onClose={close} />}{dialog?.action === "reverse" && <ReversePaymentDialog payment={dialog.payment} onClose={close} />}
 		</div>
 	);

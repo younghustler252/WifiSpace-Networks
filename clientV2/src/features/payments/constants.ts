@@ -5,6 +5,7 @@ export const PAYMENT_STATUS_OPTIONS = [
 	{ value: "failed", label: "Failed" },
 	{ value: "expired", label: "Expired" },
 	{ value: "refunded", label: "Refunded" },
+	{ value: "duplicate", label: "Duplicate" },
 ] as const;
 
 export const PAYMENT_CHANNEL_OPTIONS = [
@@ -32,7 +33,30 @@ export const PAYMENT_ERROR_CODES = {
 	CARD_CHARGE_FAILED: "CARD_CHARGE_FAILED",
 	CARD_CHARGE_PENDING: "CARD_CHARGE_PENDING",
 	CARD_AMOUNT_MISMATCH: "CARD_AMOUNT_MISMATCH",
+	PAYMENT_MARKED_DUPLICATE: "PAYMENT_MARKED_DUPLICATE",
 } as const;
+
+export const DUPLICATE_ERROR_MESSAGES: Record<string, string> = {
+	DUPLICATE_ORIGINAL_NOT_FOUND: "No payment matches that original reference. Check it and try again.",
+	DUPLICATE_SELF_REFERENCE: "That is this payment's own reference. Enter the reference of the original payment.",
+	DUPLICATE_ALREADY_CLASSIFIED: "This payment has already been marked as a duplicate.",
+	DUPLICATE_STATUS_NOT_ELIGIBLE: "This payment can't be marked as a duplicate in its current status.",
+	DUPLICATE_ALREADY_PROCESSED: "This payment has already been processed and activated a plan, so it can't be marked as a duplicate here. It needs a separate reconciliation.",
+	DUPLICATE_INVALID_ORIGINAL: "The original must be a successful payment that isn't itself a duplicate.",
+	DUPLICATE_RELATIONSHIP_MISMATCH: "These two payments don't match (customer, account, plan, cycles, amount or gateway), so this can't be confirmed as an accidental duplicate.",
+	DUPLICATE_CONFLICT: "A related payment changed while this was being saved. Nothing was changed. Review it and try again.",
+	DUPLICATE_AUDIT_FAILED: "The action couldn't be recorded, so nothing was changed. Try again.",
+	PAYMENT_MARKED_DUPLICATE: "This payment is marked as a duplicate and can no longer be changed.",
+};
+
+export const CUSTOMER_STATUS_LABELS: Record<string, { label: string; tone: "success" | "warning" | "danger" | "neutral" | "info" }> = {
+	successful: { label: "Successful", tone: "success" },
+	pending: { label: "Pending", tone: "warning" },
+	initiated: { label: "Pending", tone: "warning" },
+	failed: { label: "Failed", tone: "danger" },
+	expired: { label: "Expired", tone: "neutral" },
+	refunded: { label: "Refunded", tone: "info" },
+};
 
 export const PAYMENT_ERROR_MESSAGES: Record<string, string> = {
 	[PAYMENT_ERROR_CODES.PAYMENT_NOT_FOUND]: "We couldn't find that payment.",
@@ -43,5 +67,6 @@ export const PAYMENT_ERROR_MESSAGES: Record<string, string> = {
 	[PAYMENT_ERROR_CODES.CARD_EXPIRED]: "That card has expired. Choose another card or pay by card checkout.",
 	[PAYMENT_ERROR_CODES.CARD_CHARGE_PENDING]: "Your bank is still confirming the payment. Don't pay again. Your plan is applied automatically once it's confirmed.",
 	[PAYMENT_ERROR_CODES.CARD_AMOUNT_MISMATCH]: "We couldn't match the amount charged. Contact support before paying again.",
+	...DUPLICATE_ERROR_MESSAGES,
 	DOWNGRADE_NOT_ALLOWED: "You can only move to a higher plan mid-cycle. Pick your current plan to renew, or a higher one.",
 };

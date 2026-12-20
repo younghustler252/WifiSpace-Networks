@@ -10,7 +10,7 @@ import { getProvisioning, isSettlable, paymentDateOf, paymentTotal } from "../li
 import type { AdminPayment } from "../types/payments.types";
 import { PayerCell } from "./payer-cell";
 
-export type PaymentAction = "details" | "status" | "reverse";
+export type PaymentAction = "details" | "status" | "reverse" | "duplicate";
 
 interface AdminPaymentsTableProps {
 	items: AdminPayment[];
@@ -25,9 +25,12 @@ function RowMenu({ payment, onAction }: { payment: AdminPayment; onAction: (acti
 					<MoreHorizontal className="size-4" />
 				</Button>
 			</DropdownMenuTrigger>
-			<DropdownMenuContent align="end" className="w-44">
+			<DropdownMenuContent align="end" className="w-52">
 				<DropdownMenuItem onSelect={() => onAction("details")}>View details</DropdownMenuItem>
 				{isSettlable(payment) && <DropdownMenuItem onSelect={() => onAction("status")}>Update status…</DropdownMenuItem>}
+				<Can permission="payments:mark-duplicate">
+					{payment.status !== "duplicate" && <DropdownMenuItem onSelect={() => onAction("duplicate")}>Mark as duplicate…</DropdownMenuItem>}
+				</Can>
 				<Can permission="payments:reverse">
 					{payment.status === "successful" && (
 						<DropdownMenuItem onSelect={() => onAction("reverse")}>Reverse payment…</DropdownMenuItem>

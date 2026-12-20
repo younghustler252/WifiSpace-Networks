@@ -1,6 +1,6 @@
 import { NetworkRouter } from "@/features/routers/types/routers.types";
 
-export type PaymentStatus = "initiated" | "pending" | "successful" | "failed" | (string & {});
+export type PaymentStatus = "initiated" | "pending" | "successful" | "failed" | "expired" | "refunded" | "duplicate" | (string & {});
 
 export interface InitPaymentBody {
 	accountId: string;
@@ -40,6 +40,11 @@ export interface AdminPayment extends Omit<Payment, "amount"> {
 	businessProcessed?: boolean;
 	failedAt?: string | null;
 	failureReason?: string | null;
+	duplicateOfPaymentId?: string | null;
+	duplicateReason?: string | null;
+	duplicatePreviousStatus?: string | null;
+	duplicateMarkedBy?: string | null;
+	duplicateMarkedAt?: string | null;
 	paymentDate?: string | null;
 	metadata?: Record<string, unknown> | null;
 	user?: PaymentPerson | null;
@@ -105,6 +110,17 @@ export type SettablePaymentStatus = "successful" | "failed" | "expired";
 export interface UpdatePaymentStatusBody {
 	status: SettablePaymentStatus;
 	reason?: string;
+}
+
+export interface MarkDuplicateBody {
+	originalReference: string;
+	reason: string;
+	confirmAccidentalDuplicate: true;
+}
+
+export interface MarkDuplicateResult {
+	payment: AdminPayment;
+	original: { id: string; gatewayReference: string; status: string };
 }
 
 export interface PaymentPerson {
