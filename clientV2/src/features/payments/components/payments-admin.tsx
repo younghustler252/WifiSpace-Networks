@@ -132,7 +132,7 @@ export function PaymentsAdmin() {
 			{dialog?.action === "details" && <PaymentDetailsDialog payment={dialog.payment} onClose={close} />}
 			{dialog?.action === "status" && <UpdateStatusDialog payment={dialog.payment} onClose={close} />}
 			{dialog?.action === "duplicate" && <MarkDuplicateDialog payment={dialog.payment} onClose={close} />}
-			{dialog?.action === "reverse" && <ReversePaymentDialog payment={dialog.payment} onClose={close} />}{dialog?.action === "reverse" && <ReversePaymentDialog payment={dialog.payment} onClose={close} />}
+			{dialog?.action === "reverse" && <ReversePaymentDialog payment={dialog.payment} onClose={close} />}
 		</div>
 	);
 }

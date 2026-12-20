@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatCurrency, formatDateTime, humanize } from "@/lib/format";
-import { getProvisioning, isSettlable, paymentDateOf, paymentTotal } from "../lib/payment-helpers";
+import { canOfferMarkDuplicate, getProvisioning, isSettlable, paymentDateOf, paymentTotal } from "../lib/payment-helpers";
 import type { AdminPayment } from "../types/payments.types";
 import { PayerCell } from "./payer-cell";
 
@@ -29,7 +29,7 @@ function RowMenu({ payment, onAction }: { payment: AdminPayment; onAction: (acti
 				<DropdownMenuItem onSelect={() => onAction("details")}>View details</DropdownMenuItem>
 				{isSettlable(payment) && <DropdownMenuItem onSelect={() => onAction("status")}>Update status…</DropdownMenuItem>}
 				<Can permission="payments:mark-duplicate">
-					{payment.status !== "duplicate" && <DropdownMenuItem onSelect={() => onAction("duplicate")}>Mark as duplicate…</DropdownMenuItem>}
+					{canOfferMarkDuplicate(payment) && <DropdownMenuItem onSelect={() => onAction("duplicate")}>Mark as duplicate…</DropdownMenuItem>}
 				</Can>
 				<Can permission="payments:reverse">
 					{payment.status === "successful" && (

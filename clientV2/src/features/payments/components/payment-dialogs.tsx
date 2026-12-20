@@ -23,7 +23,7 @@ import { formatCurrency, formatDateTime, humanize } from "@/lib/format";
 import { SETTABLE_STATUS_OPTIONS } from "../constants";
 import { useAdminPaymentDetail, useUpdatePaymentStatus } from "../hooks/use-payments";
 import { ApiErrorResponse } from "@/types/api-response";
-import { getProvisioning, paymentDateOf, paymentDiscount, paymentTotal } from "../lib/payment-helpers";
+import { canOfferMarkDuplicate, getProvisioning, paymentDateOf, paymentDiscount, paymentTotal } from "../lib/payment-helpers";
 import { PayerCell } from "./payer-cell";
 import type { AdminPayment, SettablePaymentStatus } from "../types/payments.types";
 
@@ -125,7 +125,7 @@ export function PaymentDetailsDialog({ payment, onClose }: PaymentDialogProps) {
 				<DetailList rows={rows} />
 				{isDuplicate && <EntityActivityCard entity="Payment" entityId={full.id} title="Classification record" description="Who marked this as a duplicate and when." />}
 				<Can permission="payments:mark-duplicate">
-					{!isDuplicate && (
+					{canOfferMarkDuplicate(full) && (
 						<Button variant="outline" className="w-full" onClick={() => setMarking(true)}>
 							Mark as duplicate…
 						</Button>
