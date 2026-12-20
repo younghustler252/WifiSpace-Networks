@@ -64,7 +64,7 @@ export class PaymentRepositoryMongo extends BaseRepository {
 
 	async update(id, entityOrData) {
 		const persistence = PaymentMapper.toPersistence(entityOrData);
-		const filter = entityOrData.status === PAYMENT_STATUSES.DUPLICATE ? { _id: id } : { _id: id, status: { $ne: PAYMENT_STATUSES.DUPLICATE } };
+		const filter = { _id: id, status: { $ne: PAYMENT_STATUSES.DUPLICATE } };
 		const updated = await this.model.findOneAndUpdate(filter, persistence, { runValidators: true, new: true });
 
 		if (!updated && (await this.model.exists({ _id: id, status: PAYMENT_STATUSES.DUPLICATE }))) {
@@ -85,7 +85,13 @@ export class PaymentRepositoryMongo extends BaseRepository {
 	}
 
 	async releaseProcessingLock(id) {
-		await this.model.updateOne({ _id: id }, { $set: { processingLockedAt: null } });
+		await this.model.updateOne({ _id: id, status: { $ne: PAYMENT_STATUSES.DUPLICATE } }, { $set: { processingLockedAt: null } });
+	}
+
+	async delete(id) {
+		if (!id || !this.isValidId(id)) return null;
+		const doc = await this.model.findOneAndDelete({ _id: id, status: { $ne: PAYMENT_STATUSES.DUPLICATE } });
+		return this.mapOne(doc);
 	}
 
 	async findStalePayments(cutoffDate) {

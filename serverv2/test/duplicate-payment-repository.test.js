@@ -101,3 +101,42 @@ test("marking as duplicate is one conditional atomic update", async () => {
 	});
 	assert.equal(Object.keys(update).join(), "$set");
 });
+
+test("an entity carrying status duplicate cannot overwrite an already-duplicate record", async () => {
+	const stored = { _id: ids.candidate, status: "duplicate", duplicateOfPaymentId: ids.original };
+	const model = recordingModel({
+		findOneAndUpdate: async (filter, update) => {
+			model.calls.push(["findOneAndUpdate", filter, update]);
+			return filter.status?.$ne === stored.status ? null : stored;
+		},
+		exists: async (filter) => (filter.status === stored.status ? { _id: stored._id } : null)
+	});
+	const incoming = makePayment({ status: PAYMENT_STATUSES.DUPLICATE, duplicateOfPaymentId: ids.other, duplicateReason: "overwrite attempt" });
+
+	await assert.rejects(repoWith(model).update(ids.candidate, incoming), (error) => error.statusCode === 409 && error.code === "PAYMENT_MARKED_DUPLICATE");
+	const [, filter] = model.calls.find(([name]) => name === "findOneAndUpdate");
+	assert.deepEqual(filter, { _id: ids.candidate, status: { $ne: "duplicate" } });
+	assert.equal(stored.duplicateOfPaymentId, ids.original);
+});
+
+test("generic update filter always excludes duplicates, whatever the incoming status", async () => {
+	for (const status of Object.values(PAYMENT_STATUSES)) {
+		const model = recordingModel({ findOneAndUpdate: async (filter) => { model.calls.push(["findOneAndUpdate", filter]); return { _id: ids.candidate }; } });
+		await repoWith(model).update(ids.candidate, makePayment({ status })).catch(() => {});
+		const [, filter] = model.calls.find(([name]) => name === "findOneAndUpdate");
+		assert.deepEqual(filter.status, { $ne: "duplicate" }, status);
+	}
+});
+
+test("duplicate records cannot be deleted or have their processing lock touched", async () => {
+	const model = recordingModel({
+		findOneAndDelete: async (filter) => { model.calls.push(["findOneAndDelete", filter]); return null; },
+		updateOne: async (filter) => { model.calls.push(["updateOne", filter]); return {}; }
+	});
+	const repo = repoWith(model);
+	await repo.delete(ids.candidate);
+	await repo.releaseProcessingLock(ids.candidate);
+
+	assert.deepEqual(model.calls.find(([n]) => n === "findOneAndDelete")[1], { _id: ids.candidate, status: { $ne: "duplicate" } });
+	assert.deepEqual(model.calls.find(([n]) => n === "updateOne")[1], { _id: ids.candidate, status: { $ne: "duplicate" } });
+});
