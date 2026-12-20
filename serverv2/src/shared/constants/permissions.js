@@ -55,7 +55,8 @@ export const PERMISSION = {
 		VERIFY: "payment:verify",
 
 		REFUND: "payment:refund",
-		CANCEL: "payment:cancel"
+		CANCEL: "payment:cancel",
+		MARK_DUPLICATE: "payments:mark-duplicate"
 	},
 	ROUTER: {
 		CREATE: "router:create",
