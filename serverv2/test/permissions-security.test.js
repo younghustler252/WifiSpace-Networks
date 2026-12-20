@@ -23,8 +23,8 @@ test("staff with a stored custom list lacking the permission is denied", () => {
 	assert.equal(userHasPermission(user("superadmin", ["user:read"]), P), false);
 });
 
-test("staff can only hold it through an explicit grant, never through *", () => {
-	assert.equal(userHasPermission(user("staff", [P]), P), true);
+test("staff never hold it, with an explicit grant or a wildcard", () => {
+	assert.equal(userHasPermission(user("staff", [P]), P), false);
 	assert.equal(userHasPermission(user("staff", ["*"]), P), false);
 });
 

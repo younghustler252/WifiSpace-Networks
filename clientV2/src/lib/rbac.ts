@@ -31,7 +31,7 @@ const SERVER_GRANTED: Permission[] = ["payments:mark-duplicate"];
 
 export function can(role: Role | undefined, permission: Permission, granted?: string[]) {
     if (SERVER_GRANTED.includes(permission) && Array.isArray(granted)) {
-        if (role !== "staff" && role !== "superadmin") return false;
+        if (role !== "superadmin") return false;
         return granted.includes(permission) || (role === "superadmin" && granted.includes("*"));
     }
     return !!role && PERMISSIONS[permission].includes(role);
