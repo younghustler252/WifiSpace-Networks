@@ -107,6 +107,27 @@ const PaymentSchema = new mongoose.Schema(
 			type: Boolean,
 			default: false
 		},
+
+		// ===========================
+		// DUPLICATE CLASSIFICATION
+		// ===========================
+		duplicateOfPaymentId: {
+			type: mongoose.Schema.Types.ObjectId,
+			ref: "Payment",
+			default: null
+		},
+		duplicateReason: { type: String, default: null },
+		duplicatePreviousStatus: {
+			type: String,
+			enum: [...Object.values(PAYMENT_STATUSES), null],
+			default: null
+		},
+		duplicateMarkedBy: {
+			type: mongoose.Schema.Types.ObjectId,
+			ref: "User",
+			default: null
+		},
+		duplicateMarkedAt: { type: Date, default: null },
 		// ===========================
 		// PLAN REFERENCE
 		// ===========================
@@ -150,5 +171,9 @@ const PaymentSchema = new mongoose.Schema(
 // ===========================
 PaymentSchema.index({ userId: 1, status: 1 });
 PaymentSchema.index({ accountId: 1, createdAt: -1 });
+PaymentSchema.index(
+	{ duplicateOfPaymentId: 1 },
+	{ partialFilterExpression: { duplicateOfPaymentId: { $type: "objectId" } } }
+);
 
 export default mongoose.model("Payment", PaymentSchema);

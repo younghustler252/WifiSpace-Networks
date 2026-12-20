@@ -1,5 +1,6 @@
 import { UnauthorizedError, ForbiddenError } from "../../shared/errors/domain.errors.js";
 import { ERROR_CODES } from "../../shared/errors/domain.errors.js";
+import { userHasPermission } from "../../shared/utils/permissions.js";
 import { USER_ROLE } from "../../modules/user/domain/user.enum.js";
 
 export const requireRoles = (...roles) => {
@@ -26,6 +27,18 @@ export const requireRoles = (...roles) => {
 // 		next();
 // 	};
 // };
+
+export const requirePermission = (permission) => {
+	return (req, res, next) => {
+		if (!req.user) return next(new UnauthorizedError("Authentication required", ERROR_CODES.UNAUTHORIZED));
+
+		if (!userHasPermission(req.user, permission)) {
+			return next(new ForbiddenError(`Access denied. Required permission: ${permission}`, ERROR_CODES.FORBIDDEN));
+		}
+
+		next();
+	};
+};
 
 export const requireSuperAdmin = requireRoles(USER_ROLE.SUPERADMIN);
 export const requireStaff = requireRoles(USER_ROLE.STAFF, USER_ROLE.SUPERADMIN);

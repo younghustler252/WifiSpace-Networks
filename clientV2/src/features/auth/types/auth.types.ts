@@ -8,6 +8,7 @@ export interface AuthUser {
     phone?: string;
     avatar?: { url: string; publicId: string } | null;
     role: Role;
+    permissions?: string[];
     isVerified: boolean;
     theme?: "light" | "dark" | "system";
 }

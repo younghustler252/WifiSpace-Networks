@@ -4,7 +4,7 @@
   "main": "src/server.js",
   "type": "module",
   "scripts": {
-    "test": "node --test test/",
+    "test": "node --test \"test/**/*.test.js\"",
     "audit:wallet": "node src/scripts/audit-wallet-ledger.js",
     "start": "node src/server.js",
     "start:worker": "node src/worker.js",

@@ -1,7 +1,8 @@
 import { BaseRepository } from "../../../infrastructure/repositories/base.repository.js";
 import PaymentModel from "../database/payment.model.js";
 import { PaymentMapper } from "../mappers/payment.mapper.js";
-import { PAYMENT_STATUSES } from "../domain/payment.enum.js";
+import { PAYMENT_STATUSES, PAYMENT_ERROR_CODES } from "../domain/payment.enum.js";
+import { ConflictError } from "../../../shared/errors/domain.errors.js";
 
 
 const ACCOUNT_POPULATE = { path: "accountId", select: "wsnId" };
@@ -44,13 +45,15 @@ export class PaymentRepositoryMongo extends BaseRepository {
 		return this.findOne({ filter: { idempotencyKey } });
 	}
 
-	async findByUser(userId) {
-		const docs = await this.model.find({ userId }).sort({ paymentDate: -1 }).populate(ACCOUNT_POPULATE).populate(PLAN_POPULATE).populate(USER_POPULATE).lean();
+	async findByUser(userId, { includeDuplicates = false } = {}) {
+		const filter = includeDuplicates ? { userId } : { userId, status: { $ne: PAYMENT_STATUSES.DUPLICATE } };
+		const docs = await this.model.find(filter).sort({ paymentDate: -1 }).populate(ACCOUNT_POPULATE).populate(PLAN_POPULATE).populate(USER_POPULATE).lean();
 		return this.mapArray(docs);
 	}
 
-	async findByAccount(accountId) {
-		const docs = await this.model.find({ accountId }).sort({ paymentDate: -1 }).populate(ACCOUNT_POPULATE).populate(PLAN_POPULATE).populate(USER_POPULATE).lean();
+	async findByAccount(accountId, { includeDuplicates = false } = {}) {
+		const filter = includeDuplicates ? { accountId } : { accountId, status: { $ne: PAYMENT_STATUSES.DUPLICATE } };
+		const docs = await this.model.find(filter).sort({ paymentDate: -1 }).populate(ACCOUNT_POPULATE).populate(PLAN_POPULATE).populate(USER_POPULATE).lean();
 		return this.mapArray(docs);
 	}
 
@@ -61,14 +64,20 @@ export class PaymentRepositoryMongo extends BaseRepository {
 
 	async update(id, entityOrData) {
 		const persistence = PaymentMapper.toPersistence(entityOrData);
-		await this.model.findByIdAndUpdate(id, persistence, { runValidators: true, new: true });
+		const filter = { _id: id, status: { $ne: PAYMENT_STATUSES.DUPLICATE } };
+		const updated = await this.model.findOneAndUpdate(filter, persistence, { runValidators: true, new: true });
+
+		if (!updated && (await this.model.exists({ _id: id, status: PAYMENT_STATUSES.DUPLICATE }))) {
+			throw new ConflictError("This payment has been marked as a duplicate and can no longer be changed", PAYMENT_ERROR_CODES.PAYMENT_MARKED_DUPLICATE);
+		}
+
 		return this.findById(id);
 	}
 
 	async claimForProcessing(id, leaseMs = 120000) {
 		const cutoff = new Date(Date.now() - leaseMs);
 		const doc = await this.model.findOneAndUpdate(
-			{ _id: id, businessProcessed: false, $or: [{ processingLockedAt: null }, { processingLockedAt: { $lt: cutoff } }] },
+			{ _id: id, businessProcessed: false, status: { $ne: PAYMENT_STATUSES.DUPLICATE }, $or: [{ processingLockedAt: null }, { processingLockedAt: { $lt: cutoff } }] },
 			{ $set: { processingLockedAt: new Date() } },
 			{ returnDocument: "after" }
 		);
@@ -76,7 +85,13 @@ export class PaymentRepositoryMongo extends BaseRepository {
 	}
 
 	async releaseProcessingLock(id) {
-		await this.model.updateOne({ _id: id }, { $set: { processingLockedAt: null } });
+		await this.model.updateOne({ _id: id, status: { $ne: PAYMENT_STATUSES.DUPLICATE } }, { $set: { processingLockedAt: null } });
+	}
+
+	async delete(id) {
+		if (!id || !this.isValidId(id)) return null;
+		const doc = await this.model.findOneAndDelete({ _id: id, status: { $ne: PAYMENT_STATUSES.DUPLICATE } });
+		return this.mapOne(doc);
 	}
 
 	async findStalePayments(cutoffDate) {
@@ -94,13 +109,51 @@ export class PaymentRepositoryMongo extends BaseRepository {
 	}
 
 	async expirePayments(ids) {
-		return this.model.updateMany({ _id: { $in: ids } }, { $set: { status: PAYMENT_STATUSES.EXPIRED, failedAt: new Date(), failureReason: "Payment session expired" } });
+		return this.model.updateMany({ _id: { $in: ids }, status: { $in: [PAYMENT_STATUSES.INITIATED, PAYMENT_STATUSES.PENDING] } }, { $set: { status: PAYMENT_STATUSES.EXPIRED, failedAt: new Date(), failureReason: "Payment session expired" } });
 	}
 
 	async deleteExpiredPayments(cutoffDate) {
 		// fixed: original queried `expiredAt`, a field that doesn't exist anywhere in the schema —
 		// expirePayments() above sets `failedAt`, so purge on that instead
 		return this.model.deleteMany({ status: PAYMENT_STATUSES.EXPIRED, failedAt: { $lte: cutoffDate } });
+	}
+
+	async markAsDuplicate({ id, originalId, expectedStatus, reason, actorId, markedAt = new Date() }) {
+		const doc = await this.model.findOneAndUpdate(
+			{
+				_id: id,
+				status: expectedStatus,
+				businessProcessed: false,
+				$or: [{ duplicateOfPaymentId: null }, { duplicateOfPaymentId: { $exists: false } }]
+			},
+			{
+				$set: {
+					status: PAYMENT_STATUSES.DUPLICATE,
+					duplicateOfPaymentId: originalId,
+					duplicateReason: reason,
+					duplicatePreviousStatus: expectedStatus,
+					duplicateMarkedBy: actorId,
+					duplicateMarkedAt: markedAt
+				}
+			},
+			{ returnDocument: "after" }
+		);
+		return this.mapOne(doc);
+	}
+
+	async revertDuplicateClassification({ id, actorId, previousStatus }) {
+		const doc = await this.model.findOneAndUpdate(
+			{ _id: id, status: PAYMENT_STATUSES.DUPLICATE, duplicateMarkedBy: actorId },
+			{
+				$set: { status: previousStatus, duplicateOfPaymentId: null, duplicateReason: null, duplicatePreviousStatus: null, duplicateMarkedBy: null, duplicateMarkedAt: null }
+			},
+			{ returnDocument: "after" }
+		);
+		return this.mapOne(doc);
+	}
+
+	async hasDuplicatesOf(originalId) {
+		return Boolean(await this.model.exists({ duplicateOfPaymentId: originalId }));
 	}
 
 	async countAllPayments() { return this.count(); }

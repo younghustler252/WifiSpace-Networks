@@ -12,6 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatCurrency, formatDateTime } from "@/lib/format";
 import { usePayments } from "../hooks/use-payments";
+import { customerPaymentStatus, visibleToCustomer } from "../lib/customer-status";
 import type { Payment } from "../types/payments.types";
 
 function paymentDate(payment: Payment) {
@@ -21,6 +22,11 @@ function paymentDate(payment: Payment) {
 
 function capitalize(value: string) {
 	return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+function CustomerStatus({ status }: { status: string }) {
+	const { label, tone } = customerPaymentStatus(status);
+	return <StatusBadge status={status} label={label} tone={tone} />;
 }
 
 export function PaymentsList() {
@@ -40,7 +46,8 @@ export function PaymentsList() {
 			);
 		}
 
-		const { items, meta } = data;
+		const items = data.items.filter(visibleToCustomer);
+		const meta = data.meta;
 
 		if (items.length === 0 && page === 1) {
 			return (
@@ -82,7 +89,7 @@ export function PaymentsList() {
 										)}
 									</TableCell>
 									<TableCell className="text-right">
-										<StatusBadge status={p.status} />
+										<CustomerStatus status={p.status} />
 									</TableCell>
 								</TableRow>
 							))}
@@ -98,7 +105,7 @@ export function PaymentsList() {
 								<p className="text-[11px] text-muted-foreground">{paymentDate(p)}</p>
 								<p className="text-mono truncate text-[11px] text-muted-foreground">{p.gatewayReference}</p>
 							</div>
-							<StatusBadge status={p.status} />
+							<CustomerStatus status={p.status} />
 						</li>
 					))}
 				</ul>

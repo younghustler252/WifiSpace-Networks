@@ -1,5 +1,6 @@
 import { SUBSCRIPTION_STATUSES } from "../../../subscription/domain/subscription.enum.js";
-import { PAYMENT_ACTIONS } from "../../domain/payment.enum.js";
+import { PAYMENT_ACTIONS, PAYMENT_ERROR_CODES } from "../../domain/payment.enum.js";
+import { ConflictError } from "../../../../shared/errors/domain.errors.js";
 import { Subscription } from "../../../subscription/domain/subscription.entity.js";
 import { SERVICE_TYPES } from "../../../../shared/constants/service-type.enum.js";
 import { NOTIFICATION_TYPES } from "../../../notifications/domain/notification.enum.js";
@@ -20,6 +21,10 @@ export class ProcessSuccessfulPayment {
 	}
 
 	async execute({ payment, gatewayData = {} }) {
+		if (payment.isDuplicate?.()) {
+			throw new ConflictError("This payment is marked as a duplicate and cannot be processed", PAYMENT_ERROR_CODES.PAYMENT_MARKED_DUPLICATE);
+		}
+
 		if (payment.businessProcessed) return { alreadyProcessed: true, payment };
 
 		const claimed = await this.paymentRepository.claimForProcessing(payment.id);

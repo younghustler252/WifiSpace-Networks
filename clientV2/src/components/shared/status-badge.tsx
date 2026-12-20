@@ -28,6 +28,8 @@ const STATUS_TONE: Record<string, Tone> = {
 	terminated: "danger",
 	offline: "danger",
 	expired: "neutral",
+	duplicate: "info",
+	refunded: "info",
 	canceled: "neutral",
 	queued: "warning",
 	processing: "info",

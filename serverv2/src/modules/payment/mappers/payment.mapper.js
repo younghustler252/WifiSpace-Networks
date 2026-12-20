@@ -5,7 +5,8 @@ const FIELDS = [
     "userId", "accountId", "subscriptionId", "planId", "actionType",
     "amount", "cycles", "currency", "paymentChannel", "gateway",
     "gatewayReference", "status", "businessProcessed", "processedAt",
-    "failedAt", "failureReason", "idempotencyKey", "paymentDate", "metadata"
+    "failedAt", "failureReason", "idempotencyKey", "paymentDate", "metadata",
+    "duplicateOfPaymentId", "duplicateReason", "duplicatePreviousStatus", "duplicateMarkedBy", "duplicateMarkedAt"
 ];
 
 export class PaymentMapper {
@@ -60,6 +61,9 @@ export class PaymentMapper {
             raw.subscriptionId?._id?.toString() ||
             raw.subscriptionId?.toString() ||
             null;
+
+        data.duplicateOfPaymentId = raw.duplicateOfPaymentId?.toString() || null;
+        data.duplicateMarkedBy = raw.duplicateMarkedBy?.toString() || null;
 
         data.createdAt = raw.createdAt;
         data.updatedAt = raw.updatedAt;

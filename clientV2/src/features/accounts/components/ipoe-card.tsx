@@ -106,7 +106,7 @@ export function SyncFromRouterDialog({ account, onClose }: { account?: AdminAcco
 			return;
 		}
 
-		setResult(res.data);
+		setResult(res.data as IpoeReconcileResult);
 		setApplied(apply);
 		if (apply) toast.success("Synced from the router");
 	}

@@ -39,6 +39,11 @@ export class HandleWebhook {
 			return { handled: false, reason: "payment_not_found" };
 		}
 
+		if (payment.isDuplicate()) {
+			console.warn(`[HandleWebhook] Ignoring ${event.status} event for ${event.reference}: payment is marked as a duplicate`);
+			return { handled: false, reason: "payment_marked_duplicate" };
+		}
+
 		if (event.status === "successful") {
 			const result = await this.processSuccessfulPayment.execute({
 				payment, gatewayData: { channel: event.channel, authorization: event.authorization, customerEmail: event.customerEmail }
