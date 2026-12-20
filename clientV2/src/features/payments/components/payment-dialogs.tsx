@@ -6,7 +6,9 @@ import { toast } from "sonner";
 import { Can } from "@/components/shared/can";
 import { Button } from "@/components/ui/button";
 import { isAmbiguousFailure, settleFailure } from "@/lib/api/failure";
-import { useMarkPaymentDuplicate, useReversePayment } from "../hooks/use-payments";
+import { useDuplicatePreview, useMarkPaymentDuplicate, useReversePayment } from "../hooks/use-payments";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { ReconciliationBadge } from "./reconciliation-badge";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { DetailList } from "@/components/shared/detail-list";
 import { Notice } from "@/components/shared/notice";
@@ -20,7 +22,7 @@ import { Label } from "@/components/ui/label";
 import { EntityActivityCard } from "@/features/audit/components/entity-activity-card";
 import { UserNameCell } from "@/features/users/components/user-name-cell";
 import { formatCurrency, formatDateTime, humanize } from "@/lib/format";
-import { SETTABLE_STATUS_OPTIONS } from "../constants";
+import { LINK_CONFIDENCE_LABELS, SETTABLE_STATUS_OPTIONS } from "../constants";
 import { useAdminPaymentDetail, useUpdatePaymentStatus } from "../hooks/use-payments";
 import { ApiErrorResponse } from "@/types/api-response";
 import { canOfferMarkDuplicate, getProvisioning, paymentDateOf, paymentDiscount, paymentTotal } from "../lib/payment-helpers";
@@ -79,7 +81,7 @@ export function PaymentDetailsDialog({ payment, onClose }: PaymentDialogProps) {
 		{ label: "Amount", value: <span className="text-mono">{formatCurrency(paymentTotal(full))}</span> },
 		...(discount > 0 ? [{ label: "Discount", value: formatCurrency(discount) }] : []),
 		{ label: "Method", value: humanize(full.paymentChannel ?? full.gateway) },
-		{ label: "Status", value: <StatusBadge status={full.status} /> },
+		{ label: "Status", value: <span className="inline-flex flex-wrap items-center justify-end"><StatusBadge status={full.status} /><ReconciliationBadge payment={full} /></span> },
 		{ label: "Date", value: date ? formatDateTime(date) : "—" },
 		...(full.cycles ? [{ label: "Cycles", value: String(full.cycles) }] : []),
 		...(full.actionType ? [{ label: "Type", value: humanize(full.actionType) }] : []),
@@ -97,6 +99,18 @@ export function PaymentDetailsDialog({ payment, onClose }: PaymentDialogProps) {
 					...(full.duplicatePreviousStatus ? [{ label: "Status before", value: humanize(full.duplicatePreviousStatus) }] : []),
 					{ label: "Marked by", value: <UserNameCell userId={full.duplicateMarkedBy ?? undefined} /> },
 					{ label: "Marked on", value: full.duplicateMarkedAt ? formatDateTime(full.duplicateMarkedAt) : "—" },
+					...(full.duplicateReconciliationStatus === "required"
+						? [
+								{ label: "Reconciliation", value: "Required" },
+								...(full.duplicateBusinessSnapshot?.linkConfidence
+									? [{ label: "Subscription link", value: LINK_CONFIDENCE_LABELS[full.duplicateBusinessSnapshot.linkConfidence] ?? full.duplicateBusinessSnapshot.linkConfidence }]
+									: []),
+								...(full.duplicateBusinessSnapshot?.walletPaid ? [{ label: "Paid from wallet", value: "Yes" }] : []),
+								...(full.duplicateBusinessSnapshot?.subscriptionId
+									? [{ label: "Linked subscription", value: <Link href={`/admin/subscriptions/${full.duplicateBusinessSnapshot.subscriptionId}`} className="text-signal hover:underline" onClick={onClose}>View subscription →</Link> }]
+									: []),
+							]
+						: []),
 				]
 			: []),
 		...(full.failureReason ? [{ label: "Failure reason", value: full.failureReason }] : []),
@@ -123,6 +137,13 @@ export function PaymentDetailsDialog({ payment, onClose }: PaymentDialogProps) {
 					<DialogDescription>Everything we have on this payment.</DialogDescription>
 				</DialogHeader>
 				<DetailList rows={rows} />
+				{isDuplicate && full.duplicateReconciliationStatus === "required" && (
+					<Notice
+						tone="warning"
+						title="Reconciliation required"
+						text={`This record was already processed${full.duplicateBusinessSnapshot?.walletPaid ? " and paid from a wallet" : ""}. The customer's subscription${full.duplicateBusinessSnapshot?.walletPaid ? " and wallet have" : " has"} not been corrected. Review any extra subscription period, provisioning action or wallet debit separately.${full.duplicateBusinessSnapshot?.manualReviewRequired ? " The link to the subscription could not be confirmed, so this needs manual review." : ""}`}
+					/>
+				)}
 				{isDuplicate && <EntityActivityCard entity="Payment" entityId={full.id} title="Classification record" description="Who marked this as a duplicate and when." />}
 				<Can permission="payments:mark-duplicate">
 					{canOfferMarkDuplicate(full) && (
@@ -197,7 +218,7 @@ export function UpdateStatusDialog({ payment, onClose }: PaymentDialogProps) {
 	);
 }
 
-type DuplicateField = "originalReference" | "reason" | "confirmAccidentalDuplicate";
+type DuplicateField = "originalReference" | "reason" | "confirmAccidentalDuplicate" | "acknowledgeBusinessEffects";
 
 function fieldErrors(res: ApiErrorResponse): Partial<Record<DuplicateField, string>> {
 	if (res.code !== "VALIDATION_ERROR" || !Array.isArray(res.details)) return {};
@@ -215,6 +236,11 @@ export function MarkDuplicateDialog({ payment, onClose }: PaymentDialogProps) {
 	const [originalReference, setOriginalReference] = useState("");
 	const [reason, setReason] = useState("");
 	const [confirmed, setConfirmed] = useState(false);
+	const [acknowledged, setAcknowledged] = useState(false);
+	const debouncedReference = useDebouncedValue(originalReference.trim(), 400);
+	const preview = useDuplicatePreview(payment.id, debouncedReference);
+	const info = preview.data;
+	const needsAcknowledgement = info ? info.requiresAcknowledgement : payment.businessProcessed === true;
 	const [errors, setErrors] = useState<Partial<Record<DuplicateField, string>>>({});
 	const [formError, setFormError] = useState<string | null>(null);
 
@@ -228,14 +254,14 @@ export function MarkDuplicateDialog({ payment, onClose }: PaymentDialogProps) {
 			open
 			onOpenChange={(open) => !open && onClose()}
 			title="Mark as duplicate record?"
-			description={`${payment.gatewayReference} · ${formatCurrency(paymentTotal(payment))}. This record will be kept for audit but removed from the customer's payment history.`}
+			description={`${payment.gatewayReference} · ${formatCurrency(paymentTotal(payment))}. This record will be kept for audit but removed from the customer's payment history and from revenue.`}
 			confirmLabel="Mark as duplicate"
-			confirmDisabled={!originalReference.trim() || !reason.trim() || !confirmed}
+			confirmDisabled={!originalReference.trim() || !reason.trim() || !confirmed || (needsAcknowledgement && !acknowledged)}
 			onConfirm={async () => {
 				clear();
 				const res = await mark.mutateAsync({
 					id: payment.id,
-					body: { originalReference: originalReference.trim(), reason: reason.trim(), confirmAccidentalDuplicate: true },
+					body: { originalReference: originalReference.trim(), reason: reason.trim(), confirmAccidentalDuplicate: true, ...(needsAcknowledgement ? { acknowledgeBusinessEffects: true } : {}) },
 				});
 
 				if (res.success) {
@@ -266,6 +292,30 @@ export function MarkDuplicateDialog({ payment, onClose }: PaymentDialogProps) {
 					title="Only for accidental duplicate records"
 					text="Use this when the same payment was recorded twice inside the system. It does not refund, reverse or change any wallet, subscription or router. If the customer was genuinely charged twice, do not use this."
 				/>
+
+				{needsAcknowledgement && (
+					<Notice
+						tone="warning"
+						title="This payment has already been processed"
+						text="It may have caused an additional subscription period or provisioning action. Marking it as a duplicate will not correct the customer's subscription or wallet. It will be flagged as reconciliation required so it can be reviewed separately."
+					/>
+				)}
+				{info?.warnings
+					.filter((warning) => warning.code !== "ALREADY_PROCESSED")
+					.map((warning) => (
+						<Notice key={warning.code} tone="warning" title={warning.code === "DATE_GAP" ? "Large gap between the two payments" : "Check before confirming"} text={warning.message} />
+					))}
+				{info?.dates && (
+					<div className="rounded-lg border p-3 text-[13px]" aria-label="Payment dates">
+						<p className="font-medium">Payment dates</p>
+						<p className="text-muted-foreground">
+							This record: {info.dates.candidatePaymentDate ? formatDateTime(info.dates.candidatePaymentDate) : "—"}
+						</p>
+						<p className="text-muted-foreground">
+							Original: {info.dates.originalPaymentDate ? formatDateTime(info.dates.originalPaymentDate) : "—"}
+						</p>
+					</div>
+				)}
 
 				<div className="space-y-1.5">
 					<Label htmlFor="original-reference" className="text-[13px] font-normal">
@@ -318,6 +368,23 @@ export function MarkDuplicateDialog({ payment, onClose }: PaymentDialogProps) {
 					</Label>
 				</div>
 				{errors.confirmAccidentalDuplicate && <p role="alert" className="text-sm text-destructive">{errors.confirmAccidentalDuplicate}</p>}
+
+				{needsAcknowledgement && (
+					<div className="flex items-start gap-2.5">
+						<Checkbox
+							id="acknowledge-business-effects"
+							checked={acknowledged}
+							onCheckedChange={(value) => {
+								setAcknowledged(value === true);
+								clear();
+							}}
+							className="mt-0.5"
+						/>
+						<Label htmlFor="acknowledge-business-effects" className="text-[13px] font-normal leading-snug">
+							I understand this does not reverse any extra subscription period, provisioning or wallet debit, and that reconciliation is still required.
+						</Label>
+					</div>
+				)}
 
 				{formError && (
 					<p role="alert" className="text-sm text-destructive">
