@@ -31,6 +31,7 @@ adminRouter.use(requireStaff);
 adminRouter.get("/", asyncHandler(adminController.getAllPayments));
 adminRouter.post("/record", validate(recordPaymentSchema), asyncHandler(adminController.recordPayment));
 adminRouter.get("/:id", asyncHandler(adminController.getPaymentById));
+adminRouter.get("/:id/duplicate-preview", requirePermission(PERMISSION.PAYMENT.MARK_DUPLICATE), asyncHandler(adminController.previewDuplicate));
 adminRouter.post("/:id/mark-duplicate", requirePermission(PERMISSION.PAYMENT.MARK_DUPLICATE), validate(markPaymentDuplicateSchema), asyncHandler(adminController.markDuplicate));
 adminRouter.patch("/:id/status", validate(updatePaymentStatusSchema), asyncHandler(adminController.updatePaymentStatus));
 router.use("/admin", adminRouter);

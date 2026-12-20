@@ -11,14 +11,14 @@ import { PaymentMapper } from "../src/modules/payment/mappers/payment.mapper.js"
 import { PAYMENT_STATUSES, PAYMENT_STATUS_LIST, DUPLICATE_ELIGIBLE_STATUSES } from "../src/modules/payment/domain/payment.enum.js";
 import { PERMISSION } from "../src/shared/constants/permissions.js";
 import { ROLE_PERMISSIONS } from "../src/shared/constants/roles.js";
-import { FakePaymentRepository, FakeAuditService, makePayment, makeOriginal, ids, superadmin, staff } from "./helpers/duplicate-payment.fixtures.js";
+import { FakePaymentRepository, FakeAuditService, makePayment, makeOriginal, makeAssessment, makeSubscription, ids, ids2, superadmin, staff } from "./helpers/duplicate-payment.fixtures.js";
 
 const valid = { originalReference: "REF-ORIG", reason: "Entered twice by mistake", confirmAccidentalDuplicate: true };
 
-const setup = ({ candidate = {}, original = {}, extra = [], auditFail = false } = {}) => {
+const setup = ({ candidate = {}, original = {}, extra = [], auditFail = false, subscriptions = [] } = {}) => {
 	const repo = new FakePaymentRepository([makePayment(candidate), makeOriginal(original), ...extra]);
 	const audit = new FakeAuditService({ fail: auditFail });
-	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: audit });
+	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: audit, duplicateAssessmentService: makeAssessment(subscriptions) });
 	const run = (overrides = {}) => usecase.execute({ actor: superadmin, paymentId: ids.candidate, ...valid, ip: "10.0.0.1", userAgent: "test-agent", ...overrides });
 	return { repo, audit, usecase, run };
 };
@@ -33,7 +33,7 @@ test("status model keeps every existing status and adds duplicate", () => {
 	for (const status of ["initiated", "pending", "successful", "failed", "expired", "refunded", "duplicate"]) {
 		assert.ok(PAYMENT_STATUS_LIST.includes(status), status);
 	}
-	assert.deepEqual([...DUPLICATE_ELIGIBLE_STATUSES].sort(), ["expired", "failed", "initiated", "pending"]);
+	assert.deepEqual([...DUPLICATE_ELIGIBLE_STATUSES].sort(), ["expired", "failed", "initiated", "pending", "successful"]);
 });
 
 test("valid classification links the duplicate to the canonical payment", async () => {
@@ -73,8 +73,7 @@ test("only payment repository reads and the atomic mark are used, no other side 
 	await run();
 	const allowed = new Set(["findById", "findByGatewayReference", "hasDuplicatesOf", "markAsDuplicate"]);
 	for (const call of repo.calls) assert.ok(allowed.has(call), `unexpected repository call: ${call}`);
-	assert.equal(new MarkPaymentDuplicate({ paymentRepository: repo, auditService: null }).constructor.length, 1);
-	assert.deepEqual(Object.keys(new MarkPaymentDuplicate({ paymentRepository: repo, auditService: {} })).sort(), ["auditService", "paymentRepository"]);
+	assert.deepEqual(Object.keys(new MarkPaymentDuplicate({ paymentRepository: repo, auditService: {} })).sort(), ["auditService", "duplicateAssessmentService", "paymentRepository"]);
 });
 
 test("original reference must be present and resolve to an existing payment", async () => {
@@ -203,23 +202,18 @@ test("concurrent identical requests create exactly one classification and one au
 	assert.equal(repo.store.get(ids.candidate).status, PAYMENT_STATUSES.DUPLICATE);
 });
 
-test("business-processed records are blocked with a reconciliation message", async () => {
-	const { run, repo } = setup({ candidate: { businessProcessed: true } });
-	await assert.rejects(run(), (error) => {
-		assert.equal(error.statusCode, 409);
-		assert.equal(error.code, "DUPLICATE_ALREADY_PROCESSED");
-		assert.match(error.message, /reconciliation/i);
-		return true;
-	});
-	assert.equal(repo.store.get(ids.candidate).status, PAYMENT_STATUSES.PENDING);
-});
-
-test("successful and refunded records are not eligible, so a genuine second charge stays a normal payment", async () => {
-	for (const status of ["successful", "refunded"]) {
-		const { run, repo } = setup({ candidate: { status, businessProcessed: false } });
-		await rejects(run(), { status: 409, code: "DUPLICATE_STATUS_NOT_ELIGIBLE" });
+test("business-processed records that are not successful are still blocked", async () => {
+	for (const status of ["pending", "failed", "initiated", "expired"]) {
+		const { run, repo } = setup({ candidate: { status, businessProcessed: true } });
+		await rejects(run(), { status: 409, code: "DUPLICATE_ALREADY_PROCESSED" });
 		assert.equal(repo.store.get(ids.candidate).status, status);
 	}
+});
+
+test("refunded records are not eligible", async () => {
+	const { run, repo } = setup({ candidate: { status: "refunded", businessProcessed: false } });
+	await rejects(run(), { status: 409, code: "DUPLICATE_STATUS_NOT_ELIGIBLE" });
+	assert.equal(repo.store.get(ids.candidate).status, "refunded");
 });
 
 test("audit entry captures actor, both payments, statuses, reason, time and request details", async () => {

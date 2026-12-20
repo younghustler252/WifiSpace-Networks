@@ -2,7 +2,8 @@ import mongoose from "mongoose";
 import {
 	PAYMENT_STATUSES,
 	PAYMENT_GATEWAYS,
-	PAYMENT_ACTIONS
+	PAYMENT_ACTIONS,
+	DUPLICATE_RECONCILIATION_STATUS_LIST
 } from "../domain/payment.enum.js";
 
 const PaymentSchema = new mongoose.Schema(
@@ -128,6 +129,8 @@ const PaymentSchema = new mongoose.Schema(
 			default: null
 		},
 		duplicateMarkedAt: { type: Date, default: null },
+		duplicateReconciliationStatus: { type: String, enum: [...DUPLICATE_RECONCILIATION_STATUS_LIST, null], default: null },
+		duplicateBusinessSnapshot: { type: mongoose.Schema.Types.Mixed, default: null },
 		// ===========================
 		// PLAN REFERENCE
 		// ===========================

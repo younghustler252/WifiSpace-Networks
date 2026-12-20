@@ -2,12 +2,13 @@
 import { successResponse, paginatedResponse } from "../../../shared/utils/api-response.js";
 
 export class AdminController {
-	constructor({ getAllPayments, getPaymentById, recordPayment, updatePaymentStatus, markPaymentDuplicate }) {
+	constructor({ getAllPayments, getPaymentById, recordPayment, updatePaymentStatus, markPaymentDuplicate, previewPaymentDuplicate }) {
 		this.getAllPaymentsUseCase = getAllPayments;
 		this.getPaymentByIdUseCase = getPaymentById;
 		this.recordPaymentUseCase = recordPayment;
 		this.updatePaymentStatusUseCase = updatePaymentStatus;
 		this.markPaymentDuplicateUseCase = markPaymentDuplicate;
+		this.previewPaymentDuplicateUseCase = previewPaymentDuplicate;
 	}
 
 	getAllPayments = async (req, res) => {
@@ -34,6 +35,11 @@ getPaymentById = async (req, res) => {
 			message: "Payment recorded successfully",
 			statusCode: 201
 		});
+	};
+
+	previewDuplicate = async (req, res) => {
+		const data = await this.previewPaymentDuplicateUseCase.execute({ actor: req.user, paymentId: req.params.id, originalReference: req.query.originalReference });
+		return successResponse({ res, data, message: "Duplicate classification preview" });
 	};
 
 	markDuplicate = async (req, res) => {
