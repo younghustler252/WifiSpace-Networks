@@ -6,7 +6,7 @@ import { usePollWindow } from "@/hooks/use-poll-window";
 import { unwrap } from "@/lib/api/unwrap";
 import { adminPaymentsApi, paymentsApi } from "../services/payments.api";
 import { RecordPaymentBody } from "../types/payments.types";
-import type { AdminPaymentListParams, InitPaymentBody, PaySavedCardBody, UpdatePaymentStatusBody } from "../types/payments.types";
+import type { AdminPaymentListParams, InitPaymentBody, MarkDuplicateBody, PaySavedCardBody, UpdatePaymentStatusBody } from "../types/payments.types";
 
 const VERIFY_POLL_MS = 2500;
 const VERIFY_MAX_WAIT_MS = 30_000;
@@ -159,6 +159,15 @@ export function useUpdatePaymentStatus() {
 	});
 }
 
+
+export function useMarkPaymentDuplicate() {
+	const queryClient = useQueryClient();
+
+	return useMutation({
+		mutationFn: (v: { id: string; body: MarkDuplicateBody }) => adminPaymentsApi.markDuplicate(v.id, v.body),
+		onSettled: () => queryClient.invalidateQueries({ queryKey: ADMIN_PAYMENTS_KEY }),
+	});
+}
 
 export function useReversePayment() {
 	const refresh = useRefreshAfterPaymentChange();

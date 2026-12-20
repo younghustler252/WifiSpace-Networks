@@ -2,11 +2,12 @@
 import { successResponse, paginatedResponse } from "../../../shared/utils/api-response.js";
 
 export class AdminController {
-	constructor({ getAllPayments, getPaymentById, recordPayment, updatePaymentStatus }) {
+	constructor({ getAllPayments, getPaymentById, recordPayment, updatePaymentStatus, markPaymentDuplicate }) {
 		this.getAllPaymentsUseCase = getAllPayments;
 		this.getPaymentByIdUseCase = getPaymentById;
 		this.recordPaymentUseCase = recordPayment;
 		this.updatePaymentStatusUseCase = updatePaymentStatus;
+		this.markPaymentDuplicateUseCase = markPaymentDuplicate;
 	}
 
 	getAllPayments = async (req, res) => {
@@ -32,6 +33,17 @@ getPaymentById = async (req, res) => {
 			},
 			message: "Payment recorded successfully",
 			statusCode: 201
+		});
+	};
+
+	markDuplicate = async (req, res) => {
+		const { payment, original } = await this.markPaymentDuplicateUseCase.execute({
+			actor: req.user, paymentId: req.params.id, ...req.body, ip: req.ip, userAgent: req.headers["user-agent"] ?? null
+		});
+		return successResponse({
+			res,
+			data: { payment: payment.toJSON(), original: { id: original.id, gatewayReference: original.gatewayReference, status: original.status } },
+			message: "Payment marked as duplicate"
 		});
 	};
 

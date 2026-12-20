@@ -9,6 +9,7 @@ export class Payment {
 		status = PAYMENT_STATUSES.INITIATED, businessProcessed = false,
 		processedAt = null, failedAt = null, failureReason = null,
 		idempotencyKey = null, paymentDate = new Date(), metadata = {},
+		duplicateOfPaymentId = null, duplicateReason = null, duplicatePreviousStatus = null, duplicateMarkedBy = null, duplicateMarkedAt = null,
 		createdAt = null, updatedAt = null
 	}) {
 		this.validate({ userId, accountId, planId, amount, cycles, paymentChannel, status, actionType, gateway });
@@ -18,7 +19,10 @@ export class Payment {
 			paymentChannel, gateway, gatewayReference, status, businessProcessed,
 			processedAt: processedAt ? new Date(processedAt) : null,
 			failedAt: failedAt ? new Date(failedAt) : null,
-			failureReason, idempotencyKey, paymentDate: new Date(paymentDate), metadata, createdAt, updatedAt
+			failureReason, idempotencyKey, paymentDate: new Date(paymentDate), metadata,
+			duplicateOfPaymentId, duplicateReason, duplicatePreviousStatus, duplicateMarkedBy,
+			duplicateMarkedAt: duplicateMarkedAt ? new Date(duplicateMarkedAt) : null,
+			createdAt, updatedAt
 		});
 	}
 
@@ -48,6 +52,7 @@ export class Payment {
 	isSuccessful() { return this.status === PAYMENT_STATUSES.SUCCESSFUL; }
 	isFailed() { return this.status === PAYMENT_STATUSES.FAILED; }
 	isExpired() { return this.status === PAYMENT_STATUSES.EXPIRED; }
+	isDuplicate() { return this.status === PAYMENT_STATUSES.DUPLICATE; }
 
 	markSuccessful() {
 		this.status = PAYMENT_STATUSES.SUCCESSFUL;

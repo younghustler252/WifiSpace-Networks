@@ -8,6 +8,8 @@ import type {
 	AdminPaymentListParams,
 	InitPaymentBody,
 	InitPaymentResult,
+	MarkDuplicateBody,
+	MarkDuplicateResult,
 	Payment,
 	PaySavedCardBody,
 	PaySavedCardResult,
@@ -37,5 +39,6 @@ export const adminPaymentsApi = {
 	get: (id: string) => withMessages(API.get<AdminPaymentDetail>(`${ADMIN}/${id}`)),
 	record: (body: RecordPaymentBody, key?: string) => withMessages(API.post<AdminPayment>(`${ADMIN}/record`, body, withIdempotency(key))),
 	updateStatus: (id: string, body: UpdatePaymentStatusBody) => withMessages(API.patch<AdminPayment>(`${ADMIN}/${id}/status`, body)),
+	markDuplicate: (id: string, body: MarkDuplicateBody) => withMessages(API.post<MarkDuplicateResult>(`${ADMIN}/${id}/mark-duplicate`, body)),
 	reverse: (id: string, reason: string) => withMessages(API.patch<AdminPayment>(`${ADMIN}/${id}/reverse`, { reason })),
 };

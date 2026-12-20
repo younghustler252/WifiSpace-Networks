@@ -8,6 +8,7 @@ export type Permission =
     | "routers:manage"
     | "routers:reboot"
     | "payments:reverse"
+    | "payments:mark-duplicate"
     | "accounts:force-wsn-id"
     | "network:manage"
     | "accounts:sync-ipoe";
@@ -20,11 +21,18 @@ const PERMISSIONS: Record<Permission, Role[]> = {
     "routers:manage": ["superadmin"],
     "routers:reboot": ["superadmin"],
     "payments:reverse": ["superadmin"],
+    "payments:mark-duplicate": ["superadmin"],
     "accounts:force-wsn-id": ["superadmin"],
     "network:manage": ["superadmin"],
     "accounts:sync-ipoe": ["superadmin"],
 };
 
-export function can(role: Role | undefined, permission: Permission) {
+const SERVER_GRANTED: Permission[] = ["payments:mark-duplicate"];
+
+export function can(role: Role | undefined, permission: Permission, granted?: string[]) {
+    if (SERVER_GRANTED.includes(permission) && Array.isArray(granted)) {
+        if (role !== "superadmin") return false;
+        return granted.includes(permission) || (role === "superadmin" && granted.includes("*"));
+    }
     return !!role && PERMISSIONS[permission].includes(role);
 }

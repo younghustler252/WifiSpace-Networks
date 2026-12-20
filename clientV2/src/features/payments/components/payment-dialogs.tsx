@@ -5,8 +5,8 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Can } from "@/components/shared/can";
 import { Button } from "@/components/ui/button";
-import { settleFailure } from "@/lib/api/failure";
-import { useReversePayment } from "../hooks/use-payments";
+import { isAmbiguousFailure, settleFailure } from "@/lib/api/failure";
+import { useMarkPaymentDuplicate, useReversePayment } from "../hooks/use-payments";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { DetailList } from "@/components/shared/detail-list";
 import { Notice } from "@/components/shared/notice";
@@ -14,10 +14,16 @@ import { StatusBadge } from "@/components/shared/status-badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { EntityActivityCard } from "@/features/audit/components/entity-activity-card";
+import { UserNameCell } from "@/features/users/components/user-name-cell";
 import { formatCurrency, formatDateTime, humanize } from "@/lib/format";
 import { SETTABLE_STATUS_OPTIONS } from "../constants";
 import { useAdminPaymentDetail, useUpdatePaymentStatus } from "../hooks/use-payments";
-import { getProvisioning, paymentDateOf, paymentDiscount, paymentTotal } from "../lib/payment-helpers";
+import { ApiErrorResponse } from "@/types/api-response";
+import { canOfferMarkDuplicate, getProvisioning, paymentDateOf, paymentDiscount, paymentTotal } from "../lib/payment-helpers";
 import { PayerCell } from "./payer-cell";
 import type { AdminPayment, SettablePaymentStatus } from "../types/payments.types";
 
@@ -26,8 +32,27 @@ interface PaymentDialogProps {
 	onClose: () => void;
 }
 
+function OriginalPaymentRow({ id, onView }: { id: string; onView: (payment: AdminPayment) => void }) {
+	const original = useAdminPaymentDetail(id);
+	const found = original.data?.payment;
+
+	if (original.isLoading) return <span className="text-muted-foreground">Loading…</span>;
+	if (!found) return <span className="text-mono text-[12px] text-muted-foreground">…{id.slice(-8)}</span>;
+
+	return (
+		<span className="inline-flex flex-wrap items-center justify-end gap-2">
+			<span className="text-mono text-[12px]">{found.gatewayReference}</span>
+			<button type="button" className="text-signal hover:underline" onClick={() => onView(found)}>
+				View original →
+			</button>
+		</span>
+	);
+}
+
 export function PaymentDetailsDialog({ payment, onClose }: PaymentDialogProps) {
-	const [reversing, setReversing] = useState(false); 
+	const [reversing, setReversing] = useState(false);
+	const [marking, setMarking] = useState(false);
+	const [viewingOriginal, setViewingOriginal] = useState<AdminPayment | null>(null);
 	const detail = useAdminPaymentDetail(payment.id);
 	const full = detail.data?.payment ?? payment;
 	const router = detail.data?.router ?? null;
@@ -35,6 +60,7 @@ export function PaymentDetailsDialog({ payment, onClose }: PaymentDialogProps) {
 	const date = paymentDateOf(full);
 	const discount = paymentDiscount(full);
 	const note = typeof full.metadata?.note === "string" ? full.metadata.note : null;
+	const isDuplicate = full.status === "duplicate";
 
 
 	const routerLabel = router
@@ -61,6 +87,18 @@ export function PaymentDetailsDialog({ payment, onClose }: PaymentDialogProps) {
 		...(routerLabel ? [{ label: "Paid at", value: routerLabel }] : []),
 		...(provisioning?.macAddress ? [{ label: "Device", value: <span className="text-mono">{provisioning.macAddress}</span> }] : []),
 		...(provisioning?.ipAddress ? [{ label: "IP address", value: <span className="text-mono">{provisioning.ipAddress}</span> }] : []),
+		...(isDuplicate
+			? [
+					{
+						label: "Original payment",
+						value: full.duplicateOfPaymentId ? <OriginalPaymentRow id={full.duplicateOfPaymentId} onView={setViewingOriginal} /> : "—",
+					},
+					{ label: "Duplicate reason", value: full.duplicateReason ?? "—" },
+					...(full.duplicatePreviousStatus ? [{ label: "Status before", value: humanize(full.duplicatePreviousStatus) }] : []),
+					{ label: "Marked by", value: <UserNameCell userId={full.duplicateMarkedBy ?? undefined} /> },
+					{ label: "Marked on", value: full.duplicateMarkedAt ? formatDateTime(full.duplicateMarkedAt) : "—" },
+				]
+			: []),
 		...(full.failureReason ? [{ label: "Failure reason", value: full.failureReason }] : []),
 		...(note ? [{ label: "Note", value: note }] : []),
 		...(full.subscriptionId
@@ -85,6 +123,14 @@ export function PaymentDetailsDialog({ payment, onClose }: PaymentDialogProps) {
 					<DialogDescription>Everything we have on this payment.</DialogDescription>
 				</DialogHeader>
 				<DetailList rows={rows} />
+				{isDuplicate && <EntityActivityCard entity="Payment" entityId={full.id} title="Classification record" description="Who marked this as a duplicate and when." />}
+				<Can permission="payments:mark-duplicate">
+					{canOfferMarkDuplicate(full) && (
+						<Button variant="outline" className="w-full" onClick={() => setMarking(true)}>
+							Mark as duplicate…
+						</Button>
+					)}
+				</Can>
 				<Can permission="payments:reverse">
 					{full.status === "successful" && (
 						<Button variant="outline" className="w-full text-destructive" onClick={() => setReversing(true)}>
@@ -93,6 +139,8 @@ export function PaymentDetailsDialog({ payment, onClose }: PaymentDialogProps) {
 					)}
 				</Can>
 				{reversing && <ReversePaymentDialog payment={full} onClose={() => setReversing(false)} />}
+				{marking && <MarkDuplicateDialog payment={full} onClose={() => setMarking(false)} />}
+				{viewingOriginal && <PaymentDetailsDialog payment={viewingOriginal} onClose={() => setViewingOriginal(null)} />}
 			</DialogContent>
 		</Dialog>
 	);
@@ -145,6 +193,138 @@ export function UpdateStatusDialog({ payment, onClose }: PaymentDialogProps) {
 			)}
 
 			<Textarea value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (optional)" aria-label="Reason" />
+		</ConfirmDialog>
+	);
+}
+
+type DuplicateField = "originalReference" | "reason" | "confirmAccidentalDuplicate";
+
+function fieldErrors(res: ApiErrorResponse): Partial<Record<DuplicateField, string>> {
+	if (res.code !== "VALIDATION_ERROR" || !Array.isArray(res.details)) return {};
+
+	const errors: Partial<Record<DuplicateField, string>> = {};
+	for (const detail of res.details as { field?: string; message?: string }[]) {
+		const field = detail.field?.split(".").pop() as DuplicateField | undefined;
+		if (field && detail.message && !errors[field]) errors[field] = detail.message;
+	}
+	return errors;
+}
+
+export function MarkDuplicateDialog({ payment, onClose }: PaymentDialogProps) {
+	const mark = useMarkPaymentDuplicate();
+	const [originalReference, setOriginalReference] = useState("");
+	const [reason, setReason] = useState("");
+	const [confirmed, setConfirmed] = useState(false);
+	const [errors, setErrors] = useState<Partial<Record<DuplicateField, string>>>({});
+	const [formError, setFormError] = useState<string | null>(null);
+
+	const clear = () => {
+		setErrors({});
+		setFormError(null);
+	};
+
+	return (
+		<ConfirmDialog
+			open
+			onOpenChange={(open) => !open && onClose()}
+			title="Mark as duplicate record?"
+			description={`${payment.gatewayReference} · ${formatCurrency(paymentTotal(payment))}. This record will be kept for audit but removed from the customer's payment history.`}
+			confirmLabel="Mark as duplicate"
+			confirmDisabled={!originalReference.trim() || !reason.trim() || !confirmed}
+			onConfirm={async () => {
+				clear();
+				const res = await mark.mutateAsync({
+					id: payment.id,
+					body: { originalReference: originalReference.trim(), reason: reason.trim(), confirmAccidentalDuplicate: true },
+				});
+
+				if (res.success) {
+					toast.success("Payment marked as duplicate", { description: `Linked to ${originalReference.trim()}.` });
+					return;
+				}
+
+				if (isAmbiguousFailure(res)) return settleFailure(res, "Marking this payment as a duplicate");
+
+				if (res.status === 403 || res.code === "FORBIDDEN") {
+					setFormError("You don't have permission to mark payments as duplicates.");
+					return false;
+				}
+
+				const fields = fieldErrors(res);
+				if (Object.keys(fields).length) {
+					setErrors(fields);
+					return false;
+				}
+
+				setFormError(res.message);
+				return false;
+			}}
+		>
+			<div className="space-y-4">
+				<Notice
+					tone="warning"
+					title="Only for accidental duplicate records"
+					text="Use this when the same payment was recorded twice inside the system. It does not refund, reverse or change any wallet, subscription or router. If the customer was genuinely charged twice, do not use this."
+				/>
+
+				<div className="space-y-1.5">
+					<Label htmlFor="original-reference" className="text-[13px] font-normal">
+						Original successful payment reference
+					</Label>
+					<Input
+						id="original-reference"
+						autoComplete="off"
+						value={originalReference}
+						onChange={(e) => {
+							setOriginalReference(e.target.value);
+							clear();
+						}}
+						placeholder="e.g. WSN-…"
+						aria-invalid={!!errors.originalReference}
+					/>
+					{errors.originalReference && <p role="alert" className="text-sm text-destructive">{errors.originalReference}</p>}
+				</div>
+
+				<div className="space-y-1.5">
+					<Label htmlFor="duplicate-reason" className="text-[13px] font-normal">
+						Reason
+					</Label>
+					<Textarea
+						id="duplicate-reason"
+						value={reason}
+						onChange={(e) => {
+							setReason(e.target.value);
+							clear();
+						}}
+						maxLength={500}
+						placeholder="For example: renewal recorded twice by mistake"
+						aria-invalid={!!errors.reason}
+					/>
+					{errors.reason && <p role="alert" className="text-sm text-destructive">{errors.reason}</p>}
+				</div>
+
+				<div className="flex items-start gap-2.5">
+					<Checkbox
+						id="confirm-accidental-duplicate"
+						checked={confirmed}
+						onCheckedChange={(value) => {
+							setConfirmed(value === true);
+							clear();
+						}}
+						className="mt-0.5"
+					/>
+					<Label htmlFor="confirm-accidental-duplicate" className="text-[13px] font-normal leading-snug">
+						I confirm this is an accidental duplicate internal record and not a genuine second charge to the customer.
+					</Label>
+				</div>
+				{errors.confirmAccidentalDuplicate && <p role="alert" className="text-sm text-destructive">{errors.confirmAccidentalDuplicate}</p>}
+
+				{formError && (
+					<p role="alert" className="text-sm text-destructive">
+						{formError}
+					</p>
+				)}
+			</div>
 		</ConfirmDialog>
 	);
 }
