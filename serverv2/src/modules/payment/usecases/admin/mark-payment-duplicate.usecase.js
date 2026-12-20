@@ -1,17 +1,18 @@
 import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../../../shared/errors/domain.errors.js";
 import { PERMISSION } from "../../../../shared/constants/permissions.js";
 import { userHasPermission } from "../../../../shared/utils/permissions.js";
-import { DUPLICATE_ELIGIBLE_STATUSES, PAYMENT_ERROR_CODES, PAYMENT_STATUSES } from "../../domain/payment.enum.js";
+import { DUPLICATE_ELIGIBLE_STATUSES, DUPLICATE_RECONCILIATION_STATUSES, PAYMENT_ERROR_CODES, PAYMENT_STATUSES } from "../../domain/payment.enum.js";
 
 const MAX_REASON_LENGTH = 500;
 
 export class MarkPaymentDuplicate {
-	constructor({ paymentRepository, auditService }) {
+	constructor({ paymentRepository, auditService, duplicateAssessmentService }) {
 		this.paymentRepository = paymentRepository;
+		this.duplicateAssessmentService = duplicateAssessmentService ?? null;
 		this.auditService = auditService;
 	}
 
-	async execute({ actor, paymentId, originalReference, reason, confirmAccidentalDuplicate, ip = null, userAgent = null }) {
+	async execute({ actor, paymentId, originalReference, reason, confirmAccidentalDuplicate, acknowledgeBusinessEffects = false, ip = null, userAgent = null }) {
 		if (!actor?.id || !userHasPermission(actor, PERMISSION.PAYMENT.MARK_DUPLICATE)) {
 			throw new ForbiddenError("You do not have permission to mark payments as duplicates");
 		}
@@ -38,7 +39,7 @@ export class MarkPaymentDuplicate {
 			throw new ConflictError("This payment is already marked as a duplicate", PAYMENT_ERROR_CODES.DUPLICATE_ALREADY_CLASSIFIED);
 		}
 
-		if (candidate.businessProcessed) {
+		if (candidate.businessProcessed && candidate.status !== PAYMENT_STATUSES.SUCCESSFUL) {
 			throw new ConflictError(
 				"This payment has already been business-processed. Marking it as a duplicate would leave its subscription or provisioning in place, so a separate reconciliation workflow is required.",
 				PAYMENT_ERROR_CODES.DUPLICATE_ALREADY_PROCESSED
@@ -84,11 +85,22 @@ export class MarkPaymentDuplicate {
 			);
 		}
 
+		if (!this.duplicateAssessmentService) throw new AppError("Duplicate assessment service is unavailable", 500, PAYMENT_ERROR_CODES.DUPLICATE_CONFLICT);
+		const assessment = await this.duplicateAssessmentService.assess(candidate, original);
+
+		if (assessment.requiresAcknowledgement && acknowledgeBusinessEffects !== true) {
+			throw new ValidationError(
+				"This payment has already been business-processed. You must acknowledge that marking it as a duplicate does not correct any extra subscription period, provisioning action or wallet debit.",
+				PAYMENT_ERROR_CODES.DUPLICATE_ACKNOWLEDGEMENT_REQUIRED
+			);
+		}
+
 		const markedAt = new Date();
 		const previousStatus = candidate.status;
+		const reconciliationStatus = assessment.reconciliationRequired ? DUPLICATE_RECONCILIATION_STATUSES.REQUIRED : DUPLICATE_RECONCILIATION_STATUSES.NOT_REQUIRED;
 
 		const marked = await this.paymentRepository.markAsDuplicate({
-			id: candidate.id, originalId: original.id, expectedStatus: previousStatus, reason: cleanReason, actorId: actor.id, markedAt
+			id: candidate.id, originalId: original.id, expectedStatus: previousStatus, expectedBusinessProcessed: candidate.businessProcessed === true, reconciliationStatus, businessSnapshot: assessment.snapshot, reason: cleanReason, actorId: actor.id, markedAt
 		});
 
 		if (!marked) {
@@ -112,7 +124,7 @@ export class MarkPaymentDuplicate {
 				entity: "Payment",
 				entityId: candidate.id,
 				oldValue: { status: previousStatus },
-				newValue: { status: PAYMENT_STATUSES.DUPLICATE, duplicateOfPaymentId: original.id },
+				newValue: { status: PAYMENT_STATUSES.DUPLICATE, duplicateOfPaymentId: original.id, duplicateReconciliationStatus: reconciliationStatus },
 				metadata: {
 					duplicatePaymentId: candidate.id,
 					duplicateReference: candidate.gatewayReference,
@@ -122,6 +134,12 @@ export class MarkPaymentDuplicate {
 					newStatus: PAYMENT_STATUSES.DUPLICATE,
 					reason: cleanReason,
 					confirmedAccidentalDuplicate: true,
+					acknowledgedBusinessEffects: assessment.requiresAcknowledgement ? true : false,
+					reconciliationRequired: assessment.reconciliationRequired,
+					reconciliationStatus,
+					businessSnapshot: assessment.snapshot,
+					dateComparison: assessment.dates,
+					warnings: assessment.warnings.map((warning) => warning.code),
 					classifiedAt: markedAt.toISOString()
 				},
 				ip,

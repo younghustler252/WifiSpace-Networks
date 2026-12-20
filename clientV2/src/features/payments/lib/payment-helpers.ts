@@ -17,10 +17,11 @@ export function isSettlable(payment: AdminPayment) {
 	return payment.status === "pending" || payment.status === "initiated";
 }
 
-const DUPLICATE_CANDIDATE_STATUSES = ["initiated", "pending", "failed", "expired"];
+const DUPLICATE_CANDIDATE_STATUSES = ["initiated", "pending", "successful", "failed", "expired"];
 
 export function canOfferMarkDuplicate(payment: AdminPayment) {
-	return DUPLICATE_CANDIDATE_STATUSES.includes(payment.status) && payment.businessProcessed !== true;
+	if (!DUPLICATE_CANDIDATE_STATUSES.includes(payment.status)) return false;
+	return payment.businessProcessed !== true || payment.status === "successful";
 }
 
 export function getProvisioning(payment: AdminPayment) {

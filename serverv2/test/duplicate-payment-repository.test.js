@@ -96,6 +96,7 @@ test("marking as duplicate is one conditional atomic update", async () => {
 	assert.equal(filter.businessProcessed, false);
 	assert.deepEqual(filter.$or, [{ duplicateOfPaymentId: null }, { duplicateOfPaymentId: { $exists: false } }]);
 	assert.deepEqual(update.$set, {
+		duplicateReconciliationStatus: "not_required", duplicateBusinessSnapshot: null,
 		status: "duplicate", duplicateOfPaymentId: ids.original, duplicateReason: "twice",
 		duplicatePreviousStatus: "pending", duplicateMarkedBy: ids.superadmin, duplicateMarkedAt: markedAt
 	});
@@ -139,4 +140,32 @@ test("duplicate records cannot be deleted or have their processing lock touched"
 
 	assert.deepEqual(model.calls.find(([n]) => n === "findOneAndDelete")[1], { _id: ids.candidate, status: { $ne: "duplicate" } });
 	assert.deepEqual(model.calls.find(([n]) => n === "updateOne")[1], { _id: ids.candidate, status: { $ne: "duplicate" } });
+});
+
+test("marking a processed successful payment matches the processed flag it was checked with", async () => {
+	const model = recordingModel();
+	await repoWith(model).markAsDuplicate({
+		id: ids.candidate, originalId: ids.original, expectedStatus: "successful", expectedBusinessProcessed: true,
+		reconciliationStatus: "required", businessSnapshot: { linkConfidence: "confirmed" }, reason: "twice", actorId: ids.superadmin, markedAt: new Date()
+	});
+	const [, filter, update] = model.calls.find(([name]) => name === "findOneAndUpdate");
+	assert.equal(filter.status, "successful");
+	assert.equal(filter.businessProcessed, true);
+	assert.equal(update.$set.duplicateReconciliationStatus, "required");
+	assert.deepEqual(update.$set.duplicateBusinessSnapshot, { linkConfidence: "confirmed" });
+});
+
+test("the admin list can filter by reconciliation status and ignores unknown or object values", () => {
+	const repo = repoWith(recordingModel());
+	assert.deepEqual(repo.buildQuery({ duplicateReconciliationStatus: "required" }), { duplicateReconciliationStatus: "required" });
+	assert.deepEqual(repo.buildQuery({ duplicateReconciliationStatus: "bogus" }), {});
+	assert.deepEqual(repo.buildQuery({ duplicateReconciliationStatus: { $ne: "x" } }), {});
+});
+
+test("reverting clears the reconciliation fields", async () => {
+	const model = recordingModel();
+	await repoWith(model).revertDuplicateClassification({ id: ids.candidate, actorId: ids.superadmin, previousStatus: "successful" });
+	const [, , update] = model.calls.find(([name]) => name === "findOneAndUpdate");
+	assert.equal(update.$set.duplicateReconciliationStatus, null);
+	assert.equal(update.$set.duplicateBusinessSnapshot, null);
 });

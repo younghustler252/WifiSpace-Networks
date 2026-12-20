@@ -22,6 +22,15 @@ export const SETTABLE_STATUS_OPTIONS = [
 	{ value: "expired", label: "Expired" },
 ] as const;
 
+export const RECONCILIATION_FILTER_OPTIONS = [{ value: "required", label: "Reconciliation required" }] as const;
+
+export const LINK_CONFIDENCE_LABELS: Record<string, string> = {
+	confirmed: "Linked to the subscription it last changed",
+	superseded: "Subscription changed since: manual review needed",
+	unverified: "Link could not be verified: manual review needed",
+	not_applicable: "Never processed",
+};
+
 export const PAYMENT_ERROR_CODES = {
 	PAYMENT_NOT_FOUND: "PAYMENT_NOT_FOUND",
 	GATEWAY_INIT_FAILED: "GATEWAY_INIT_FAILED",
@@ -41,7 +50,8 @@ export const DUPLICATE_ERROR_MESSAGES: Record<string, string> = {
 	DUPLICATE_SELF_REFERENCE: "That is this payment's own reference. Enter the reference of the original payment.",
 	DUPLICATE_ALREADY_CLASSIFIED: "This payment has already been marked as a duplicate.",
 	DUPLICATE_STATUS_NOT_ELIGIBLE: "This payment can't be marked as a duplicate in its current status.",
-	DUPLICATE_ALREADY_PROCESSED: "This payment has already been processed and activated a plan, so it can't be marked as a duplicate here. It needs a separate reconciliation.",
+	DUPLICATE_ALREADY_PROCESSED: "This payment was already processed and is not a successful payment, so it can't be marked as a duplicate here.",
+	DUPLICATE_ACKNOWLEDGEMENT_REQUIRED: "Confirm that you understand this payment was already processed and that marking it as a duplicate does not correct the subscription or wallet.",
 	DUPLICATE_INVALID_ORIGINAL: "The original must be a successful payment that isn't itself a duplicate.",
 	DUPLICATE_RELATIONSHIP_MISMATCH: "These two payments don't match (customer, account, plan, cycles, amount or gateway), so this can't be confirmed as an accidental duplicate.",
 	DUPLICATE_CONFLICT: "A related payment changed while this was being saved. Nothing was changed. Review it and try again.",

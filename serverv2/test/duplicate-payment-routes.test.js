@@ -37,3 +37,10 @@ test("no customer-facing route exposes mark-duplicate", () => {
 	const paths = router.stack.filter((layer) => layer.route).map((layer) => layer.route.path);
 	assert.ok(!paths.some((p) => p.includes("duplicate")));
 });
+
+test("duplicate-preview is a read-only GET behind the permission guard on the admin router", () => {
+	const previewRoute = adminLayer?.handle.stack.find((s) => s.route?.path === "/:id/duplicate-preview")?.route;
+	assert.ok(previewRoute, "preview route not found");
+	assert.deepEqual(Object.keys(previewRoute.methods), ["get"]);
+	assert.equal(previewRoute.stack.length, 2);
+});

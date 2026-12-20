@@ -10,6 +10,7 @@ export class Payment {
 		processedAt = null, failedAt = null, failureReason = null,
 		idempotencyKey = null, paymentDate = new Date(), metadata = {},
 		duplicateOfPaymentId = null, duplicateReason = null, duplicatePreviousStatus = null, duplicateMarkedBy = null, duplicateMarkedAt = null,
+		duplicateReconciliationStatus = null, duplicateBusinessSnapshot = null,
 		createdAt = null, updatedAt = null
 	}) {
 		this.validate({ userId, accountId, planId, amount, cycles, paymentChannel, status, actionType, gateway });
@@ -22,6 +23,7 @@ export class Payment {
 			failureReason, idempotencyKey, paymentDate: new Date(paymentDate), metadata,
 			duplicateOfPaymentId, duplicateReason, duplicatePreviousStatus, duplicateMarkedBy,
 			duplicateMarkedAt: duplicateMarkedAt ? new Date(duplicateMarkedAt) : null,
+			duplicateReconciliationStatus, duplicateBusinessSnapshot,
 			createdAt, updatedAt
 		});
 	}

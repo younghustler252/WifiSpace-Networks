@@ -1,5 +1,6 @@
 import { Payment } from "../../src/modules/payment/domain/payment.entity.js";
 import { PAYMENT_STATUSES } from "../../src/modules/payment/domain/payment.enum.js";
+import { DuplicateAssessmentService } from "../../src/modules/payment/services/duplicate-assessment.service.js";
 
 export const ids = {
 	user: "64a000000000000000000001",
@@ -70,14 +71,15 @@ export class FakePaymentRepository {
 		return [...this.store.values()].some((p) => p.duplicateOfPaymentId === id);
 	}
 
-	async markAsDuplicate({ id, originalId, expectedStatus, reason, actorId, markedAt }) {
+	async markAsDuplicate({ id, originalId, expectedStatus, expectedBusinessProcessed = false, reconciliationStatus = "not_required", businessSnapshot = null, reason, actorId, markedAt }) {
 		this.calls.push("markAsDuplicate");
 		if (this.beforeMark) await this.beforeMark();
 		const current = this.store.get(id);
-		if (!current || current.status !== expectedStatus || current.businessProcessed || current.duplicateOfPaymentId) return null;
+		if (!current || current.status !== expectedStatus || Boolean(current.businessProcessed) !== (expectedBusinessProcessed === true) || current.duplicateOfPaymentId) return null;
 		Object.assign(current, {
 			status: PAYMENT_STATUSES.DUPLICATE, duplicateOfPaymentId: originalId, duplicateReason: reason,
-			duplicatePreviousStatus: expectedStatus, duplicateMarkedBy: actorId, duplicateMarkedAt: markedAt
+			duplicatePreviousStatus: expectedStatus, duplicateMarkedBy: actorId, duplicateMarkedAt: markedAt,
+			duplicateReconciliationStatus: reconciliationStatus, duplicateBusinessSnapshot: businessSnapshot
 		});
 		if (this.afterMark) await this.afterMark();
 		return this._clone(current);
@@ -89,7 +91,8 @@ export class FakePaymentRepository {
 		if (!current || current.status !== PAYMENT_STATUSES.DUPLICATE || current.duplicateMarkedBy !== actorId) return null;
 		Object.assign(current, {
 			status: previousStatus, duplicateOfPaymentId: null, duplicateReason: null,
-			duplicatePreviousStatus: null, duplicateMarkedBy: null, duplicateMarkedAt: null
+			duplicatePreviousStatus: null, duplicateMarkedBy: null, duplicateMarkedAt: null,
+			duplicateReconciliationStatus: null, duplicateBusinessSnapshot: null
 		});
 		return this._clone(current);
 	}
@@ -110,3 +113,26 @@ export class FakeAuditService {
 
 export const superadmin = { id: ids.superadmin, role: "superadmin", permissions: ["*", "payments:mark-duplicate"] };
 export const staff = { id: ids.staff, role: "staff", permissions: ["payment:view"] };
+
+export class FakeSubscriptionRepository {
+	constructor(subscriptions = []) {
+		this.store = new Map(subscriptions.map((s) => [s.id, s]));
+	}
+
+	async findById(id) {
+		return this.store.get(String(id)) ?? null;
+	}
+}
+
+export const ids2 = { subscription: "64a000000000000000000301" };
+
+export const makeSubscription = (overrides = {}) => ({
+	id: ids2.subscription,
+	accountId: ids.account,
+	status: "active",
+	expiresAt: new Date("2027-02-01T00:00:00Z"),
+	lastPaymentId: ids.candidate,
+	...overrides
+});
+
+export const makeAssessment = (subscriptions = []) => new DuplicateAssessmentService({ subscriptionRepository: new FakeSubscriptionRepository(subscriptions) });
