@@ -11,6 +11,7 @@ export class VerifyPayment {
 	async execute({ userId, reference }) {
 		const payment = await this.paymentRepository.findByGatewayReference(reference);
 		if (!payment) throw new NotFoundError("Payment not found", PAYMENT_ERROR_CODES.PAYMENT_NOT_FOUND);
+		if (payment.isDuplicate()) throw new NotFoundError("Payment not found", PAYMENT_ERROR_CODES.PAYMENT_NOT_FOUND);
 		if (payment.userId !== userId) throw new ValidationError("You do not have access to this payment");
 
 		if (payment.isSuccessful()) {

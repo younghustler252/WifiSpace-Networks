@@ -15,7 +15,7 @@ export class GetHotspotConnectionStatus {
 
 	async execute({ reference, macAddress = null }) {
 		let payment = await this.paymentRepository.findByGatewayReference(reference);
-		if (!payment) throw new NotFoundError("Payment not found", PAYMENT_ERROR_CODES.PAYMENT_NOT_FOUND);
+		if (!payment || payment.isDuplicate()) throw new NotFoundError("Payment not found", PAYMENT_ERROR_CODES.PAYMENT_NOT_FOUND);
 
 		if (payment.isPending()) payment = await this._reconcile(payment);
 

@@ -1,4 +1,4 @@
-import { NotFoundError, ValidationError } from "../../../../shared/errors/domain.errors.js";
+import { ConflictError, NotFoundError, ValidationError } from "../../../../shared/errors/domain.errors.js";
 import { PAYMENT_ERROR_CODES, PAYMENT_STATUSES } from "../../domain/payment.enum.js";
 
 export class UpdatePaymentStatus {
@@ -11,6 +11,10 @@ export class UpdatePaymentStatus {
 	async execute({ actorId, paymentId, status, reason = null, ip = null }) {
 		const payment = await this.paymentRepository.findById(paymentId);
 		if (!payment) throw new NotFoundError("Payment not found", PAYMENT_ERROR_CODES.PAYMENT_NOT_FOUND);
+
+		if (payment.isDuplicate()) {
+			throw new ConflictError("This payment is marked as a duplicate and its status cannot be changed", PAYMENT_ERROR_CODES.PAYMENT_MARKED_DUPLICATE);
+		}
 
 		if (payment.isSuccessful() && status !== PAYMENT_STATUSES.SUCCESSFUL) {
 			throw new ValidationError("Cannot change status of an already-successful payment");
