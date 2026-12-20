@@ -45,6 +45,8 @@ export interface AdminPayment extends Omit<Payment, "amount"> {
 	duplicatePreviousStatus?: string | null;
 	duplicateMarkedBy?: string | null;
 	duplicateMarkedAt?: string | null;
+	duplicateReconciliationStatus?: "not_required" | "required" | null;
+	duplicateBusinessSnapshot?: DuplicateBusinessSnapshot | null;
 	paymentDate?: string | null;
 	metadata?: Record<string, unknown> | null;
 	user?: PaymentPerson | null;
@@ -67,6 +69,7 @@ export interface AdminPaymentListParams {
 	userId?: string;
 	accountId?: string;
 	subscriptionId?: string;
+	reconciliation?: "required" | "not_required";
 }
 
 export interface SavedCard {
@@ -116,6 +119,45 @@ export interface MarkDuplicateBody {
 	originalReference: string;
 	reason: string;
 	confirmAccidentalDuplicate: true;
+	acknowledgeBusinessEffects?: boolean;
+}
+
+export type DuplicateLinkConfidence = "confirmed" | "superseded" | "unverified" | "not_applicable";
+
+export interface DuplicateBusinessSnapshot {
+	capturedAt?: string;
+	businessProcessed?: boolean;
+	paymentChannel?: string | null;
+	walletPaid?: boolean;
+	subscriptionId?: string | null;
+	linkConfidence?: DuplicateLinkConfidence;
+	manualReviewRequired?: boolean;
+	subscriptionStatus?: string | null;
+	subscriptionExpiresAt?: string | null;
+}
+
+export interface DuplicateDateComparison {
+	candidatePaymentDate: string | null;
+	originalPaymentDate: string | null;
+	candidateRecordedAt: string | null;
+	originalRecordedAt: string | null;
+	paymentDateGapHours: number | null;
+	recordedGapHours: number | null;
+	exceedsWarningThreshold: boolean;
+	warningThresholdHours: number;
+	candidateRecordedBeforeOriginal: boolean;
+}
+
+export interface DuplicatePreview {
+	eligible: boolean;
+	status: string;
+	businessProcessed: boolean;
+	requiresAcknowledgement: boolean;
+	reconciliationRequired: boolean;
+	snapshot: DuplicateBusinessSnapshot;
+	dates: DuplicateDateComparison | null;
+	warnings: { code: string; message: string }[];
+	original: { id: string; gatewayReference: string; status: string } | null;
 }
 
 export interface MarkDuplicateResult {

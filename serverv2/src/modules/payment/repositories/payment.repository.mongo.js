@@ -1,7 +1,7 @@
 import { BaseRepository } from "../../../infrastructure/repositories/base.repository.js";
 import PaymentModel from "../database/payment.model.js";
 import { PaymentMapper } from "../mappers/payment.mapper.js";
-import { PAYMENT_STATUSES, PAYMENT_ERROR_CODES } from "../domain/payment.enum.js";
+import { PAYMENT_STATUSES, PAYMENT_ERROR_CODES, DUPLICATE_RECONCILIATION_STATUSES, DUPLICATE_RECONCILIATION_STATUS_LIST } from "../domain/payment.enum.js";
 import { ConflictError } from "../../../shared/errors/domain.errors.js";
 
 
@@ -25,6 +25,9 @@ export class PaymentRepositoryMongo extends BaseRepository {
 		if (filters.paymentChannel) query.paymentChannel = filters.paymentChannel;
 		if (filters.actionType) query.actionType = filters.actionType;
 		if (filters.businessProcessed !== undefined) query.businessProcessed = filters.businessProcessed;
+		if (typeof filters.duplicateReconciliationStatus === "string" && DUPLICATE_RECONCILIATION_STATUS_LIST.includes(filters.duplicateReconciliationStatus)) {
+			query.duplicateReconciliationStatus = filters.duplicateReconciliationStatus;
+		}
 		if (filters.startDate || filters.endDate) {
 			query.createdAt = {};
 			if (filters.startDate) query.createdAt.$gte = filters.startDate;
@@ -118,12 +121,12 @@ export class PaymentRepositoryMongo extends BaseRepository {
 		return this.model.deleteMany({ status: PAYMENT_STATUSES.EXPIRED, failedAt: { $lte: cutoffDate } });
 	}
 
-	async markAsDuplicate({ id, originalId, expectedStatus, reason, actorId, markedAt = new Date() }) {
+	async markAsDuplicate({ id, originalId, expectedStatus, expectedBusinessProcessed = false, reconciliationStatus = DUPLICATE_RECONCILIATION_STATUSES.NOT_REQUIRED, businessSnapshot = null, reason, actorId, markedAt = new Date() }) {
 		const doc = await this.model.findOneAndUpdate(
 			{
 				_id: id,
 				status: expectedStatus,
-				businessProcessed: false,
+				businessProcessed: expectedBusinessProcessed === true,
 				$or: [{ duplicateOfPaymentId: null }, { duplicateOfPaymentId: { $exists: false } }]
 			},
 			{
@@ -133,7 +136,9 @@ export class PaymentRepositoryMongo extends BaseRepository {
 					duplicateReason: reason,
 					duplicatePreviousStatus: expectedStatus,
 					duplicateMarkedBy: actorId,
-					duplicateMarkedAt: markedAt
+					duplicateMarkedAt: markedAt,
+					duplicateReconciliationStatus: reconciliationStatus,
+					duplicateBusinessSnapshot: businessSnapshot
 				}
 			},
 			{ returnDocument: "after" }
@@ -145,7 +150,7 @@ export class PaymentRepositoryMongo extends BaseRepository {
 		const doc = await this.model.findOneAndUpdate(
 			{ _id: id, status: PAYMENT_STATUSES.DUPLICATE, duplicateMarkedBy: actorId },
 			{
-				$set: { status: previousStatus, duplicateOfPaymentId: null, duplicateReason: null, duplicatePreviousStatus: null, duplicateMarkedBy: null, duplicateMarkedAt: null }
+				$set: { status: previousStatus, duplicateOfPaymentId: null, duplicateReason: null, duplicatePreviousStatus: null, duplicateMarkedBy: null, duplicateMarkedAt: null, duplicateReconciliationStatus: null, duplicateBusinessSnapshot: null }
 			},
 			{ returnDocument: "after" }
 		);

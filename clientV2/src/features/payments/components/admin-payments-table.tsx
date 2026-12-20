@@ -2,6 +2,7 @@
 import { Can } from "@/components/shared/can";
 import { MoreHorizontal } from "lucide-react";
 import { StatusBadge } from "@/components/shared/status-badge";
+import { ReconciliationBadge } from "./reconciliation-badge";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -85,6 +86,7 @@ export function AdminPaymentsTable({ items, onAction }: AdminPaymentsTableProps)
 									<TableCell className="text-mono text-right text-[13px]">{formatCurrency(paymentTotal(payment))}</TableCell>
 									<TableCell className="text-right">
 										<StatusBadge status={payment.status} />
+										<ReconciliationBadge payment={payment} />
 									</TableCell>
 									<TableCell className="text-right">
 										<RowMenu payment={payment} onAction={(a) => onAction(a, payment)} />
@@ -107,6 +109,7 @@ export function AdminPaymentsTable({ items, onAction }: AdminPaymentsTableProps)
 							</p>
 							<p className="text-[11px] text-muted-foreground">{dateLabel(payment)}</p>
 							<StatusBadge status={payment.status} />
+							<ReconciliationBadge payment={payment} />
 						</div>
 						<RowMenu payment={payment} onAction={(a) => onAction(a, payment)} />
 					</li>

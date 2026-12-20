@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
-import { PAYMENT_STATUS_OPTIONS } from "../constants";
+import { PAYMENT_STATUS_OPTIONS, RECONCILIATION_FILTER_OPTIONS } from "../constants";
 import { useAdminPayments } from "../hooks/use-payments";
 import type { AdminPayment } from "../types/payments.types";
 import { AdminPaymentsTable, type PaymentAction } from "./admin-payments-table";
@@ -23,6 +23,7 @@ import { ReconcileDialog } from "@/features/wallet/components/reconcile-dialog";
 export function PaymentsAdmin() {
 	const [search, setSearch] = useState("");
 	const [status, setStatus] = useState(ALL);
+	const [reconciliation, setReconciliation] = useState(ALL);
 	const [page, setPage] = useState(1);
 	const [recording, setRecording] = useState(false);
 	const [reconciling, setReconciling] = useState(false);
@@ -31,15 +32,16 @@ export function PaymentsAdmin() {
 
 	useEffect(() => {
 		setPage(1);
-	}, [debouncedSearch, status]);
+	}, [debouncedSearch, status, reconciliation]);
 
 	const { data, isLoading, isError, isPlaceholderData, refetch } = useAdminPayments({
 		search: debouncedSearch.trim() || undefined,
 		status: status === ALL ? undefined : status,
+		reconciliation: reconciliation === ALL ? undefined : (reconciliation as "required"),
 		page,
 	});
 
-	const filtered = !!debouncedSearch.trim() || status !== ALL;
+	const filtered = !!debouncedSearch.trim() || status !== ALL || reconciliation !== ALL;
 	const close = () => setDialog(null);
 
 	function renderBody() {
@@ -70,6 +72,7 @@ export function PaymentsAdmin() {
 							onClick={() => {
 								setSearch("");
 								setStatus(ALL);
+								setReconciliation(ALL);
 							}}
 						>
 							Clear filters
@@ -123,6 +126,7 @@ export function PaymentsAdmin() {
 					/>
 				</div>
 				<FilterSelect value={status} onChange={setStatus} label="Status" allLabel="All statuses" options={PAYMENT_STATUS_OPTIONS} />
+				<FilterSelect value={reconciliation} onChange={setReconciliation} label="Reconciliation" allLabel="All reconciliation states" options={RECONCILIATION_FILTER_OPTIONS} />
 			</div>
 
 			{renderBody()}

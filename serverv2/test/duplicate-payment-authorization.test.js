@@ -4,7 +4,7 @@ import { MarkPaymentDuplicate } from "../src/modules/payment/usecases/admin/mark
 import { requirePermission } from "../src/infrastructure/middleware/rbac.middleware.js";
 import { PAYMENT_STATUSES } from "../src/modules/payment/domain/payment.enum.js";
 import { PERMISSION } from "../src/shared/constants/permissions.js";
-import { FakePaymentRepository, FakeAuditService, makePayment, makeOriginal, ids, superadmin } from "./helpers/duplicate-payment.fixtures.js";
+import { FakePaymentRepository, FakeAuditService, makePayment, makeOriginal, makeAssessment, ids, superadmin } from "./helpers/duplicate-payment.fixtures.js";
 
 const P = PERMISSION.PAYMENT.MARK_DUPLICATE;
 const body = { originalReference: "REF-ORIG", reason: "Entered twice by mistake", confirmAccidentalDuplicate: true };
@@ -12,7 +12,7 @@ const body = { originalReference: "REF-ORIG", reason: "Entered twice by mistake"
 const setup = () => {
 	const repo = new FakePaymentRepository([makePayment(), makeOriginal()]);
 	const audit = new FakeAuditService();
-	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: audit });
+	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: audit, duplicateAssessmentService: makeAssessment() });
 	const snapshot = () => JSON.stringify([...repo.store.entries()]);
 	return { repo, audit, snapshot, run: (actor) => usecase.execute({ actor, paymentId: ids.candidate, ...body }) };
 };

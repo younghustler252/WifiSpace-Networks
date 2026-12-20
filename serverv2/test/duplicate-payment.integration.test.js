@@ -6,7 +6,7 @@ import PaymentModel from "../src/modules/payment/database/payment.model.js";
 import { MarkPaymentDuplicate } from "../src/modules/payment/usecases/admin/mark-payment-duplicate.usecase.js";
 import { HandleWebhook } from "../src/modules/payment/usecases/system/handle-webhook.usecase.js";
 import { PAYMENT_STATUSES } from "../src/modules/payment/domain/payment.enum.js";
-import { FakeAuditService, makePayment, ids, superadmin } from "./helpers/duplicate-payment.fixtures.js";
+import { FakeAuditService, makePayment, makeAssessment, ids, superadmin } from "./helpers/duplicate-payment.fixtures.js";
 
 const uri = process.env.MONGO_TEST_URI;
 const skip = uri ? false : "MONGO_TEST_URI is not set, real MongoDB integration tests skipped";
@@ -27,6 +27,7 @@ const run = (usecase, candidate, original, overrides = {}) =>
 		originalReference: original.gatewayReference,
 		reason: "Entered twice by mistake",
 		confirmAccidentalDuplicate: true,
+		acknowledgeBusinessEffects: true,
 		...overrides
 	});
 
@@ -60,7 +61,7 @@ test("classification persists every field and leaves the original untouched", { 
 	const original = await seed({ status: PAYMENT_STATUSES.SUCCESSFUL, businessProcessed: true });
 	const candidate = await seed();
 	const audit = new FakeAuditService();
-	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: audit });
+	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: audit, duplicateAssessmentService: makeAssessment() });
 	const before = await PaymentModel.findById(original.id).lean();
 
 	const { payment } = await run(usecase, candidate, original);
@@ -84,7 +85,7 @@ test("concurrent classification requests produce exactly one classification and 
 	const original = await seed({ status: PAYMENT_STATUSES.SUCCESSFUL, businessProcessed: true });
 	const candidate = await seed();
 	const audit = new FakeAuditService();
-	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: audit });
+	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: audit, duplicateAssessmentService: makeAssessment() });
 
 	const results = await Promise.allSettled(Array.from({ length: 12 }, () => run(usecase, candidate, original)));
 
@@ -97,7 +98,7 @@ test("concurrent classification requests produce exactly one classification and 
 test("a failed audit write rolls the classification back in the database", { skip }, async () => {
 	const original = await seed({ status: PAYMENT_STATUSES.SUCCESSFUL, businessProcessed: true });
 	const candidate = await seed();
-	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: new FakeAuditService({ fail: true }) });
+	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: new FakeAuditService({ fail: true, duplicateAssessmentService: makeAssessment() }) });
 
 	await assert.rejects(run(usecase, candidate, original), (error) => error.code === "DUPLICATE_AUDIT_FAILED");
 
@@ -108,15 +109,14 @@ test("a failed audit write rolls the classification back in the database", { ski
 	assert.equal(stored.duplicateMarkedBy, null);
 });
 
-test("business-processed and ineligible records are never changed", { skip }, async () => {
+test("business-processed non-successful and refunded records are never changed", { skip }, async () => {
 	const original = await seed({ status: PAYMENT_STATUSES.SUCCESSFUL, businessProcessed: true });
-	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: new FakeAuditService() });
+	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: new FakeAuditService(), duplicateAssessmentService: makeAssessment() });
 
 	const processed = await seed({ status: PAYMENT_STATUSES.PENDING, businessProcessed: true });
-	const paid = await seed({ status: PAYMENT_STATUSES.SUCCESSFUL, businessProcessed: false });
 	const refunded = await seed({ status: PAYMENT_STATUSES.REFUNDED });
 
-	for (const record of [processed, paid, refunded]) {
+	for (const record of [processed, refunded]) {
 		await assert.rejects(run(usecase, record, original), (error) => error.statusCode === 409);
 		assert.notEqual((await PaymentModel.findById(record.id).lean()).status, "duplicate");
 	}
@@ -125,7 +125,7 @@ test("business-processed and ineligible records are never changed", { skip }, as
 test("a stale generic update cannot overwrite a duplicate record", { skip }, async () => {
 	const original = await seed({ status: PAYMENT_STATUSES.SUCCESSFUL, businessProcessed: true });
 	const candidate = await seed();
-	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: new FakeAuditService() });
+	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: new FakeAuditService(), duplicateAssessmentService: makeAssessment() });
 	const stale = await repo.findById(candidate.id);
 	await run(usecase, candidate, original);
 
@@ -144,7 +144,7 @@ test("a stale generic update cannot overwrite a duplicate record", { skip }, asy
 test("duplicates cannot be claimed for processing, expired, deleted or lock-released", { skip }, async () => {
 	const original = await seed({ status: PAYMENT_STATUSES.SUCCESSFUL, businessProcessed: true });
 	const candidate = await seed();
-	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: new FakeAuditService() });
+	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: new FakeAuditService(), duplicateAssessmentService: makeAssessment() });
 	await run(usecase, candidate, original);
 
 	assert.equal(await repo.claimForProcessing(candidate.id), null);
@@ -160,7 +160,7 @@ test("revenue, successful count and customer history ignore duplicates; admin li
 	const original = await seed({ status: PAYMENT_STATUSES.SUCCESSFUL, businessProcessed: true, processedAt: new Date() });
 	const candidate = await seed();
 	await seed({ status: PAYMENT_STATUSES.FAILED });
-	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: new FakeAuditService() });
+	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: new FakeAuditService(), duplicateAssessmentService: makeAssessment() });
 
 	const revenueBefore = await repo.getRevenueStats();
 	const countBefore = await repo.countSuccessfulPayments();
@@ -184,7 +184,7 @@ test("a webhook for a duplicate is ignored and leaves the record unchanged, a no
 	const original = await seed({ status: PAYMENT_STATUSES.SUCCESSFUL, businessProcessed: true });
 	const candidate = await seed();
 	const normal = await seed({ status: PAYMENT_STATUSES.PENDING });
-	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: new FakeAuditService() });
+	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: new FakeAuditService(), duplicateAssessmentService: makeAssessment() });
 	await run(usecase, candidate, original);
 
 	const processed = [];
@@ -214,4 +214,42 @@ test("known issue: parallel processing claims should be exclusive", { skip, todo
 	const payment = await seed({ status: PAYMENT_STATUSES.PENDING });
 	const claims = await Promise.all([repo.claimForProcessing(payment.id), repo.claimForProcessing(payment.id)]);
 	assert.equal(claims.filter(Boolean).length, 1);
+});
+
+test("a successful, processed record is classified with the reconciliation fields persisted and the original unchanged", { skip }, async () => {
+	const original = await seed({ status: PAYMENT_STATUSES.SUCCESSFUL, businessProcessed: true });
+	const candidate = await seed({ status: PAYMENT_STATUSES.SUCCESSFUL, businessProcessed: true });
+	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: new FakeAuditService(), duplicateAssessmentService: makeAssessment() });
+	const before = await PaymentModel.findById(original.id).lean();
+
+	await run(usecase, candidate, original);
+
+	const stored = await PaymentModel.findById(candidate.id).lean();
+	assert.equal(stored.status, "duplicate");
+	assert.equal(stored.duplicatePreviousStatus, "successful");
+	assert.equal(stored.businessProcessed, true);
+	assert.equal(stored.duplicateReconciliationStatus, "required");
+	assert.equal(stored.duplicateBusinessSnapshot.businessProcessed, true);
+	assert.deepEqual(await PaymentModel.findById(original.id).lean(), before);
+	assert.equal(await PaymentModel.countDocuments({ duplicateReconciliationStatus: "required" }), 1);
+});
+
+test("without the acknowledgement a processed successful record is unchanged in the database", { skip }, async () => {
+	const original = await seed({ status: PAYMENT_STATUSES.SUCCESSFUL, businessProcessed: true });
+	const candidate = await seed({ status: PAYMENT_STATUSES.SUCCESSFUL, businessProcessed: true });
+	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: new FakeAuditService(), duplicateAssessmentService: makeAssessment() });
+
+	await assert.rejects(run(usecase, candidate, original, { acknowledgeBusinessEffects: false }), (error) => error.code === "DUPLICATE_ACKNOWLEDGEMENT_REQUIRED");
+	assert.equal((await PaymentModel.findById(candidate.id).lean()).status, "successful");
+});
+
+test("a duplicated successful record is excluded from revenue and the successful count", { skip }, async () => {
+	const original = await seed({ status: PAYMENT_STATUSES.SUCCESSFUL, businessProcessed: true });
+	const candidate = await seed({ status: PAYMENT_STATUSES.SUCCESSFUL, businessProcessed: true });
+	const usecase = new MarkPaymentDuplicate({ paymentRepository: repo, auditService: new FakeAuditService(), duplicateAssessmentService: makeAssessment() });
+	assert.equal(await repo.countSuccessfulPayments(), 2);
+
+	await run(usecase, candidate, original);
+
+	assert.equal(await repo.countSuccessfulPayments(), 1);
 });

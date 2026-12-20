@@ -14,6 +14,8 @@ import { ExpirePendingPayments } from "./usecases/system/expire-pending-payments
 
 import { RecordPayment } from "./usecases/admin/record-payment.usecase.js";
 import {UpdatePaymentStatus } from "./usecases/admin/update-payment-status.usecase.js";
+import { PreviewPaymentDuplicate } from "./usecases/admin/preview-payment-duplicate.usecase.js";
+import { DuplicateAssessmentService } from "./services/duplicate-assessment.service.js";
 import { MarkPaymentDuplicate } from "./usecases/admin/mark-payment-duplicate.usecase.js";
 import { GetAllPayments } from "./usecases/admin/get-all-payments.usecase.js";
 import { GetPaymentById } from "./usecases/admin/get-payment-by-id.usecase.js";
@@ -41,6 +43,8 @@ export function registerPayment(container) {
 
 		recordPayment: asClass(RecordPayment).scoped(),
 		updatePaymentStatus: asClass(UpdatePaymentStatus).scoped(),
+		duplicateAssessmentService: asClass(DuplicateAssessmentService).scoped(),
+		previewPaymentDuplicate: asClass(PreviewPaymentDuplicate).scoped(),
 		markPaymentDuplicate: asClass(MarkPaymentDuplicate).scoped(),
 		getAllPayments: asClass(GetAllPayments).scoped(),
 		getPaymentById: asClass(GetPaymentById).scoped(),

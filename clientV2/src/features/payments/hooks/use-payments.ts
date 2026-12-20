@@ -160,6 +160,16 @@ export function useUpdatePaymentStatus() {
 }
 
 
+export function useDuplicatePreview(id: string, originalReference: string) {
+	return useQuery({
+		queryKey: [...ADMIN_PAYMENTS_KEY, "duplicate-preview", id, originalReference],
+		queryFn: async () => unwrap(await adminPaymentsApi.previewDuplicate(id, originalReference || undefined)).data,
+		staleTime: 0,
+		gcTime: 0,
+		retry: false,
+	});
+}
+
 export function useMarkPaymentDuplicate() {
 	const queryClient = useQueryClient();
 

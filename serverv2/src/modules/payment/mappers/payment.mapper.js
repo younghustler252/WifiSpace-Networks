@@ -6,7 +6,8 @@ const FIELDS = [
     "amount", "cycles", "currency", "paymentChannel", "gateway",
     "gatewayReference", "status", "businessProcessed", "processedAt",
     "failedAt", "failureReason", "idempotencyKey", "paymentDate", "metadata",
-    "duplicateOfPaymentId", "duplicateReason", "duplicatePreviousStatus", "duplicateMarkedBy", "duplicateMarkedAt"
+    "duplicateOfPaymentId", "duplicateReason", "duplicatePreviousStatus", "duplicateMarkedBy", "duplicateMarkedAt",
+    "duplicateReconciliationStatus", "duplicateBusinessSnapshot"
 ];
 
 export class PaymentMapper {
