@@ -2,8 +2,9 @@ import { Router } from "express";
 import asyncHandler from "express-async-handler";
 import { container } from "../../../container/index.js";
 import { validate } from "../../../infrastructure/middleware/validate.middleware.js";
-import { requireStaff } from "../../../infrastructure/middleware/rbac.middleware.js";
-import { initiatePaymentSchema, recordPaymentSchema, updatePaymentStatusSchema, savedCardPaymentSchema } from "../validators/payment.validators.js";
+import { requireStaff, requirePermission } from "../../../infrastructure/middleware/rbac.middleware.js";
+import { PERMISSION } from "../../../shared/constants/permissions.js";
+import { initiatePaymentSchema, recordPaymentSchema, updatePaymentStatusSchema, savedCardPaymentSchema, markPaymentDuplicateSchema } from "../validators/payment.validators.js";
 
 const router = Router();
 
@@ -30,6 +31,7 @@ adminRouter.use(requireStaff);
 adminRouter.get("/", asyncHandler(adminController.getAllPayments));
 adminRouter.post("/record", validate(recordPaymentSchema), asyncHandler(adminController.recordPayment));
 adminRouter.get("/:id", asyncHandler(adminController.getPaymentById));
+adminRouter.post("/:id/mark-duplicate", requirePermission(PERMISSION.PAYMENT.MARK_DUPLICATE), validate(markPaymentDuplicateSchema), asyncHandler(adminController.markDuplicate));
 adminRouter.patch("/:id/status", validate(updatePaymentStatusSchema), asyncHandler(adminController.updatePaymentStatus));
 router.use("/admin", adminRouter);
 

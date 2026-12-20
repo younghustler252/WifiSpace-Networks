@@ -30,4 +30,10 @@ export const updatePaymentStatusSchema = z.object({
 	reason: z.string().optional()
 });
 
+export const markPaymentDuplicateSchema = z.object({
+	originalReference: z.string().trim().min(1, "The original payment reference is required").max(200),
+	reason: z.string().trim().min(1, "A reason is required").max(500),
+	confirmAccidentalDuplicate: z.literal(true, { message: "You must confirm this is an accidental duplicate record, not a genuine second charge" })
+}).strict();
+
 export const verifyPaymentSchema = z.object({ reference: z.string().min(1) });
