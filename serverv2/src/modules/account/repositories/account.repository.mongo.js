@@ -257,4 +257,11 @@ export class AccountRepositoryMongo extends BaseRepository {
 
 		return stats || { total: 0, pending: 0, approved: 0, rejected: 0, pppoe: 0, hotspot: 0, personal: 0, business: 0 };
 	}
+
+	// The stored value, even where the account type does not map it (hotspot
+	// records can carry one from older data).
+	async findStoredRouterId(accountId) {
+		const doc = await this.model.findById(accountId).lean();
+		return doc?.routerId ? String(doc.routerId) : null;
+	}
 }

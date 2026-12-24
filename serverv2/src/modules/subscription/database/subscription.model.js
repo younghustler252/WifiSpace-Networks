@@ -9,7 +9,8 @@ const disconnectionSchema = new mongoose.Schema(
 		status: { type: String, enum: DISCONNECTION_STATUS_LIST, required: true },
 		reason: { type: String, default: null },
 		requestId: { type: String, required: true },
-		routers: [{ _id: false, routerId: String, name: String, outcome: String, error: String }],
+		// touched: this cancellation disabled, or began disabling, an enabled user.
+		routers: [{ _id: false, routerId: String, name: String, outcome: String, error: String, touched: Boolean }],
 		requestedAt: Date,
 		completedAt: Date
 	},

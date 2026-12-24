@@ -64,7 +64,7 @@ export function getSubscriptionActions(subscription: Subscription): Subscription
 			return ["usage", "resume", "cancel"];
 		case "canceled": {
 			const network = subscription.disconnection?.status;
-			const retryable = !network || ["pending", "failed", "manual_review"].includes(network);
+			const retryable = !network || ["pending", "failed", "manual_review", "restore_failed"].includes(network);
 			return retryable ? ["usage", "retry-disconnect"] : ["usage"];
 		}
 		default:

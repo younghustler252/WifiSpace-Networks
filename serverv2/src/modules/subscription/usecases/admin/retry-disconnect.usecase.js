@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { NotFoundError, ValidationError, ConflictError } from "../../../../shared/errors/domain.errors.js";
 import { SUBSCRIPTION_ERROR_CODES as CODES, SUBSCRIPTION_STATUSES, DISCONNECTION_STATUSES as STATUS } from "../../domain/subscription.enum.js";
 
-const RETRYABLE = [STATUS.PENDING, STATUS.FAILED, STATUS.MANUAL_REVIEW];
+const RETRYABLE = [STATUS.PENDING, STATUS.FAILED, STATUS.MANUAL_REVIEW, STATUS.RESTORE_FAILED];
 
 export class RetryDisconnect {
 	constructor({ subscriptionRepository, networkService, auditService }) {
@@ -23,7 +23,9 @@ export class RetryDisconnect {
 
 		const requestId = crypto.randomUUID();
 		const updated = await this.subscriptionRepository.restartDisconnection(subscription.id, current?.requestId ?? null, {
-			status: STATUS.PENDING, reason: null, requestId, routers: [], requestedAt: new Date(), completedAt: null
+			status: STATUS.PENDING, reason: null, requestId,
+			// Kept so a retry still knows which users it has to restore.
+			routers: current?.routers ?? [], requestedAt: new Date(), completedAt: null
 		});
 		if (!updated) throw new ConflictError("This disconnection was just updated. Reload and try again.", CODES.SUBSCRIPTION_CHANGED);
 

@@ -50,8 +50,8 @@ function StatusTiles({ detail }: { detail: AdminSubscriptionDetail }) {
 	if (s.suspendedAt) tiles.push({ label: "Suspended", value: formatDate(s.suspendedAt), hint: s.suspensionReason ?? undefined });
 	if (s.canceledAt) tiles.push({ label: "Canceled", value: formatDate(s.canceledAt), hint: s.cancellationReason ?? undefined });
 	if (s.status === "canceled" && s.disconnection) {
-		const labels = { pending: "Pending", succeeded: "Disconnected", failed: "Failed", not_required: "Not required", manual_review: "Manual review" };
-		const unconfirmed = s.disconnection.routers?.filter((r) => r.outcome === "failed").map((r) => r.name ?? r.routerId);
+		const labels = { pending: "Pending", succeeded: "Disconnected", failed: "Failed", not_required: "Not required", manual_review: "Manual review", restore_failed: "Restore failed" };
+		const unconfirmed = s.disconnection.routers?.filter((r) => r.outcome === "failed" || r.outcome === "restore_failed").map((r) => r.name ?? r.routerId);
 		tiles.push({
 			label: "Network disconnection",
 			value: labels[s.disconnection.status],

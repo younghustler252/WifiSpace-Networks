@@ -82,7 +82,7 @@ export interface Subscription {
 	canceledAt?: string | null;
 	cancellationReason?: string | null;
 	disconnection?: {
-		status: "pending" | "succeeded" | "failed" | "not_required" | "manual_review";
+		status: "pending" | "succeeded" | "failed" | "not_required" | "manual_review" | "restore_failed";
 		reason?: string | null;
 		routers?: { routerId: string; name?: string | null; outcome: string; error?: string }[];
 	} | null;

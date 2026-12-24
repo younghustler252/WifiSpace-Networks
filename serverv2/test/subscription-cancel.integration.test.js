@@ -377,10 +377,10 @@ t("the lock is exclusive, owner-checked, renewed and released on error", async (
 		await assert.rejects(lock.withLock("a", async () => { throw new Error("boom"); }), /boom/);
 		assert.equal(await redis.get(lock.keyFor("a")), null);
 
-		await lock.withLock("a", async ({ assertHeld }) => {
+		await assert.rejects(lock.withLock("a", async ({ assertHeld }) => {
 			await redis.set(lock.keyFor("a"), "someone-else");
 			await assert.rejects(assertHeld(), /Lost/);
-		});
+		}), /Lost/);
 		assert.equal(await redis.get(lock.keyFor("a")), "someone-else", "another owner's lock is not released");
 	} finally {
 		Object.assign(lock, { ttlMs, waitMs, pollMs });
@@ -523,4 +523,92 @@ t("a payment applied during a cancellation creates a new subscription", async ()
 		});
 	assert.notEqual(fresh.id, old);
 	assert.equal((await read(old)).status, "canceled");
+});
+
+// ---- router discovery ------------------------------------------------------
+t("an assigned hotspot router is checked without a provisioning record", async () => {
+	const router = await makeRouter("assigned");
+	await mongoose.model("Router").collection.updateOne({ host: "assigned" }, { $set: { isEnabled: false } });
+	const account = await makeAccount({ routerId: new mongoose.Types.ObjectId(router.id) });
+	addUser(router, "hotspot", account.wsnId);
+	const id = await makeSub(account);
+	await cancel(await makeUser(), id);
+	await drain();
+	assert.equal((await read(id)).disconnection.status, "succeeded");
+	assert.equal(router.box.hotspot[0].disabled, "true");
+});
+
+t("an offline router that cannot serve the account is ignored", async () => {
+	const router = await makeRouter("r1");
+	const other = await makeRouter("pppoe-only");
+	other.box.down = true;
+	await mongoose.model("Router").collection.updateOne({ host: "pppoe-only" }, { $set: { supportedServices: ["pppoe"] } });
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	const id = await makeSub(account);
+	await cancel(await makeUser(), id);
+	assert.deepEqual(await drain(), []);
+	const sub = await read(id);
+	assert.equal(sub.disconnection.status, "succeeded");
+	assert.deepEqual(sub.disconnection.routers.map((r) => r.name), ["r1"]);
+});
+
+// ---- restoration -----------------------------------------------------------
+t("a failed restoration stays visible and succeeds on retry", async () => {
+	const admin = await makeUser();
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	const old = await makeSub(account);
+	await cancel(admin, old);
+
+	// A purchase lands mid-disconnect and the router then goes away.
+	fakeClient.hook = async (host, command, params) => {
+		if (params.includes("=disabled=yes")) await makeSub(account);
+		if (params.includes("=disabled=no")) throw new Error("link dropped");
+	};
+	await drain({ final: true });
+	let sub = await read(old);
+	assert.equal(sub.disconnection.status, "restore_failed");
+	assert.equal(sub.disconnection.routers[0].touched, true);
+	assert.equal(router.box.hotspot[0].disabled, "true");
+
+	fakeClient.hook = null;
+	assert.equal((await api(admin, "POST", `/${old}/retry-disconnect`)).status, 200);
+	await drain();
+	sub = await read(old);
+	assert.equal(sub.disconnection.status, "not_required");
+	assert.equal(sub.disconnection.routers[0].outcome, "restored");
+	assert.equal(router.box.hotspot[0].disabled, "false");
+});
+
+// ---- losing the lock -------------------------------------------------------
+t("a failed or hanging renewal blocks further router writes", async () => {
+	const { MikrotikClient } = await import("../src/infrastructure/networking/mikrotik/mikrotik.client.js");
+	const lock = container.resolve("accountProvisioningLock");
+	const settings = { ttlMs: lock.ttlMs, checkTimeoutMs: lock.checkTimeoutMs };
+	const realEval = redis.eval.bind(redis);
+	const client = new MikrotikClient();
+	const sent = [];
+	client.connections.set("h:8728", { write: async (command) => { sent.push(command); return []; } });
+	const write = () => client.execute({ host: "h" }, "/ip/hotspot/user/set", []);
+
+	try {
+		Object.assign(lock, { ttlMs: 150, checkTimeoutMs: 50 });
+		for (const renewal of [() => Promise.reject(new Error("down")), () => new Promise(() => {})]) {
+			sent.length = 0;
+			redis.eval = (script, ...args) => (script.includes("pexpire") ? renewal() : realEval(script, ...args));
+			await assert.rejects(lock.withLock("b", async () => {
+				await write();
+				await sleep(300);
+				await assert.rejects(write(), /Lost/);
+				await client.execute({ host: "h" }, "/ip/hotspot/user/print", []); // reads are allowed
+			}), /Lost/, "a swallowed write error still fails the operation");
+			assert.deepEqual(sent, ["/ip/hotspot/user/set", "/ip/hotspot/user/print"]);
+		}
+	} finally {
+		redis.eval = realEval;
+		Object.assign(lock, settings);
+		await redis.del(lock.keyFor("b"));
+	}
 });

@@ -1,23 +1,21 @@
 import { DISCONNECTION_STATUSES as STATUS, SUBSCRIPTION_STATUSES } from "../../subscription/domain/subscription.enum.js";
+import { ACCOUNT_STATUSES } from "../../account/domain/account.enum.js";
 import { SERVICE_TYPES } from "../../../shared/constants/service-type.enum.js";
 
 const SESSION_REMOVAL_ATTEMPTS = 3;
-
-class Superseded extends Error {}
 
 const isDisabled = (user) => ["true", "yes"].includes(String(user?.disabled));
 
 // Disables the router user of a canceled subscription. The router user is never
 // deleted, and the only identity trusted is an exact wsnId match.
 export class DisconnectCanceledSubscription {
-	constructor({ subscriptionRepository, accountRepository, routerRepository, routerProvisioningRepository, mikrotikManager, accountProvisioningLock, networkService, auditService }) {
+	constructor({ subscriptionRepository, accountRepository, routerRepository, routerProvisioningRepository, mikrotikManager, accountProvisioningLock, auditService }) {
 		this.subscriptionRepository = subscriptionRepository;
 		this.accountRepository = accountRepository;
 		this.routerRepository = routerRepository;
 		this.routerProvisioningRepository = routerProvisioningRepository;
 		this.mikrotikManager = mikrotikManager;
 		this.accountProvisioningLock = accountProvisioningLock;
-		this.networkService = networkService;
 		this.auditService = auditService;
 	}
 
@@ -43,7 +41,7 @@ export class DisconnectCanceledSubscription {
 	_isCurrentRequest(subscription, requestId) {
 		return subscription.status === SUBSCRIPTION_STATUSES.CANCELED
 			&& subscription.disconnection?.requestId === requestId
-			&& [STATUS.PENDING, STATUS.FAILED].includes(subscription.disconnection.status);
+			&& [STATUS.PENDING, STATUS.FAILED, STATUS.RESTORE_FAILED].includes(subscription.disconnection.status);
 	}
 
 	async _entitledSubscription(subscription) {
@@ -56,37 +54,50 @@ export class DisconnectCanceledSubscription {
 		const subscription = await this.subscriptionRepository.findById(subscriptionId);
 		if (!subscription || !this._isCurrentRequest(subscription, requestId)) return { skipped: "superseded_request" };
 
+		const previous = subscription.disconnection.routers ?? [];
+		const touched = new Set(previous.filter((r) => r.touched).map((r) => r.routerId));
+		const account = await this.accountRepository.findById(subscription.accountId);
+		const context = { subscription, requestId, isFinalAttempt, account, lock };
+
 		if (await this._entitledSubscription(subscription)) {
+			// An earlier attempt may already have disabled this customer.
+			if (touched.size) return this._restore(context, previous);
 			return this._record(subscription, requestId, { status: STATUS.NOT_REQUIRED, reason: "Another subscription on this account is active" });
 		}
 
-		const account = await this.accountRepository.findById(subscription.accountId);
 		if (!account?.wsnId) {
 			return this._record(subscription, requestId, { status: STATUS.MANUAL_REVIEW, reason: "The account or its WSN ID is missing" });
 		}
 
-		const routerIds = await this._relevantRouterIds(account);
+		const routerIds = [...new Set([...(await this._relevantRouterIds(account)), ...touched])];
 		if (!routerIds.length) {
-			return this._record(subscription, requestId, { status: STATUS.MANUAL_REVIEW, reason: "No router is available to check" });
+			return this._record(subscription, requestId, { status: STATUS.MANUAL_REVIEW, reason: "No compatible or linked router to check" });
 		}
 
 		const service = this.mikrotikManager.getService(account);
-		const routers = await Promise.all(routerIds.map((routerId) =>
-			this._disconnectOn(routerId, account, service, subscription, lock)
+		const found = await Promise.all(routerIds.map((routerId) => this._inspect(routerId, account, service, touched)));
+
+		// Saved before any change, so a crash or retry knows what to restore.
+		const intent = await this.subscriptionRepository.recordDisconnection(subscription.id, requestId, {
+			status: STATUS.PENDING, reason: null, routers: found.map(({ entry }) => entry), completedAt: null
+		});
+		if (!intent) return { skipped: "superseded_request" };
+
+		const routers = await Promise.all(found.map(({ entry, router }) =>
+			entry.outcome === "disabling" ? this._disable(entry, router, account, service, subscription, lock) : entry
 		));
 
 		// A new purchase may have landed while the routers were being changed.
-		const newer = await this._entitledSubscription(subscription);
-		if (newer) {
-			await this._restore(newer, account, routers);
-			return this._record(subscription, requestId, { status: STATUS.NOT_REQUIRED, reason: "A newer subscription became active; access is being restored", routers });
-		}
+		if (await this._entitledSubscription(subscription)) return this._restore(context, routers);
 
 		const failed = routers.filter((r) => r.outcome === "failed");
 		if (failed.length) {
 			const reason = `${failed.length} of ${routers.length} router(s) could not be confirmed`;
-			await this._record(subscription, requestId, { status: isFinalAttempt ? STATUS.FAILED : STATUS.PENDING, reason, routers });
-			throw Object.assign(new Error(reason), { recorded: true });
+			return this._retryLater(context, isFinalAttempt ? STATUS.FAILED : STATUS.PENDING, reason, routers);
+		}
+
+		if (routers.some((r) => r.outcome === "router_missing")) {
+			return this._record(subscription, requestId, { status: STATUS.MANUAL_REVIEW, reason: "A linked router no longer exists, so it cannot be checked", routers });
 		}
 
 		if (routers.some((r) => r.outcome === "disabled")) {
@@ -96,38 +107,51 @@ export class DisconnectCanceledSubscription {
 		return this._record(subscription, requestId, { status: STATUS.MANUAL_REVIEW, reason: `No router has a user named ${account.wsnId}`, routers });
 	}
 
+	// Linked routers (assigned or in provisioning history) are always checked.
+	// Others only if enabled and able to serve this kind of account.
 	async _relevantRouterIds(account) {
-		const enabled = await this.routerRepository.findEnabled();
-		const ids = new Set(enabled.map((r) => String(r.id)));
+		const ids = new Set();
+		const assigned = account.routerId ?? (await this.accountRepository.findStoredRouterId(account.id));
+		if (assigned) ids.add(String(assigned));
+		for (const entry of await this.routerProvisioningRepository.findByAccount(account.id)) {
+			if (entry.routerId) ids.add(String(entry.routerId));
+		}
 
-		// Recorded or assigned routers are checked even if they have been disabled.
-		if (account.serviceType === SERVICE_TYPES.HOTSPOT) {
-			for (const entry of await this.routerProvisioningRepository.findByAccount(account.id)) {
-				if (entry.routerId) ids.add(String(entry.routerId));
-			}
-		} else if (account.routerId) {
-			ids.add(String(account.routerId));
+		// IPoE users live in the router's hotspot table.
+		const types = [account.serviceType, ...(account.accessMethod === "ipoe" ? [SERVICE_TYPES.HOTSPOT] : [])];
+		for (const router of await this.routerRepository.findEnabled()) {
+			// No declared services means unknown, so it is checked.
+			if (!router.supportedServices?.length || types.some((type) => router.supports(type))) ids.add(String(router.id));
 		}
 
 		return [...ids];
 	}
 
-	async _disconnectOn(routerId, account, service, subscription, lock) {
-		const result = { routerId, name: null };
+	async _inspect(routerId, account, service, touched) {
+		const entry = { routerId, name: null, touched: touched.has(routerId) };
 		try {
 			const router = await this.routerRepository.findById(routerId);
-			if (!router) throw new Error("Router record not found");
-			result.name = router.name ?? router.code ?? null;
+			if (!router) return { entry: { ...entry, outcome: "router_missing" } };
+			entry.name = router.name ?? router.code ?? null;
 
-			if (!(await service.getUser(router, account.wsnId))) return { ...result, outcome: "not_found" };
+			const user = await service.getUser(router, account.wsnId);
+			if (!user) return { entry: { ...entry, outcome: "not_found", touched: false } };
+			return { entry: { ...entry, outcome: "disabling", touched: entry.touched || !isDisabled(user) }, router };
+		} catch (error) {
+			return { entry: { ...entry, outcome: "failed", error: error.message || "Unknown router error" } };
+		}
+	}
 
+	async _disable(entry, router, account, service, subscription, lock) {
+		try {
 			await lock.assertHeld();
-			if (await this._entitledSubscription(subscription)) throw new Superseded("A newer subscription is active");
+			if (await this._entitledSubscription(subscription)) return { ...entry, outcome: "left_enabled" };
 
 			await service.suspendUser(router, account.wsnId);
 
 			let session = null;
 			for (let attempt = 0; attempt < SESSION_REMOVAL_ATTEMPTS; attempt++) {
+				await lock.assertHeld();
 				await service.disconnectUser(router, account.wsnId);
 				session = await service.getActiveSession(router, account.wsnId);
 				if (!session) break;
@@ -136,22 +160,53 @@ export class DisconnectCanceledSubscription {
 			if (session) throw new Error("A session is still active");
 			if (!isDisabled(await service.getUser(router, account.wsnId))) throw new Error("The router did not confirm the user is disabled");
 
-			return { ...result, outcome: "disabled" };
+			return { ...entry, outcome: "disabled" };
 		} catch (error) {
-			if (error instanceof Superseded) return { ...result, outcome: "left_enabled" };
-			return { ...result, outcome: "failed", error: error.message || "Unknown router error" };
+			return { ...entry, outcome: "failed", error: error.message || "Unknown router error" };
 		}
 	}
 
-	async _restore(newer, account, routers) {
-		const changed = routers.filter((r) => r.outcome !== "not_found" && r.outcome !== "left_enabled");
-		if (!changed.length) return;
-
-		if (account.serviceType === SERVICE_TYPES.HOTSPOT) {
-			for (const { routerId } of changed) await this.networkService.activate(newer, { routerId });
-		} else {
-			await this.networkService.activate(newer, {});
+	// Re-enables what this cancellation disabled, and only reports it once the
+	// router confirms. A queued activation job is not proof of access.
+	async _restore({ subscription, requestId, isFinalAttempt, account, lock }, routers) {
+		if (account?.status !== ACCOUNT_STATUSES.ACTIVE) {
+			return this._record(subscription, requestId, { status: STATUS.NOT_REQUIRED, reason: "The account is not active, so it was left disabled", routers });
 		}
+
+		const service = this.mikrotikManager.getService(account);
+		const results = await Promise.all(routers.map(async (entry) => {
+			if (!entry.touched) return entry;
+			const { routerId, name } = entry;
+			try {
+				const router = await this.routerRepository.findById(routerId);
+				if (!router) throw new Error("Router record not found");
+
+				const user = await service.getUser(router, account.wsnId);
+				if (!user) throw new Error("The router user can no longer be found");
+				if (isDisabled(user)) {
+					await lock.assertHeld();
+					await service.resumeUser(router, account.wsnId);
+					if (isDisabled(await service.getUser(router, account.wsnId))) throw new Error("The router did not confirm the user is enabled");
+				}
+				return { routerId, name, outcome: "restored", touched: false };
+			} catch (error) {
+				return { routerId, name, outcome: "restore_failed", error: error.message || "Unknown router error", touched: true };
+			}
+		}));
+
+		const failed = results.filter((r) => r.outcome === "restore_failed");
+		if (failed.length) {
+			const reason = `A newer subscription is active, but access could not be restored on ${failed.length} router(s)`;
+			return this._retryLater({ subscription, requestId }, isFinalAttempt ? STATUS.RESTORE_FAILED : STATUS.PENDING, reason, results);
+		}
+
+		return this._record(subscription, requestId, { status: STATUS.NOT_REQUIRED, reason: "A newer subscription is active; access was confirmed", routers: results });
+	}
+
+	// Saves the visible state, then throws so the queue retries.
+	async _retryLater({ subscription, requestId }, status, reason, routers) {
+		await this._record(subscription, requestId, { status, reason, routers });
+		throw Object.assign(new Error(reason), { recorded: true });
 	}
 
 	async _record(subscription, requestId, { status, reason = null, routers }) {
