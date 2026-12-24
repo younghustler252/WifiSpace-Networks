@@ -343,3 +343,45 @@ t("only the owner can renew, release or complete; takeover needs an expired leas
 	await repo.expirePayments([new mongoose.Types.ObjectId(id)]);
 	assert.equal((await stored(id)).status, "expired");
 });
+
+t("verify reports success only once the payment has been applied", async () => {
+	const { account, sub, planId } = await renewable();
+	const id = await makePayment(account, planId, "renewal", { status: "successful" });
+	const payment = await paymentsRepo().findById(id);
+	const verify = () => container.createScope().resolve("verifyPayment")
+		.execute({ userId: payment.userId, reference: payment.gatewayReference });
+
+	// Another worker takes the lock and stays busy until released.
+	const repo = paymentsRepo();
+	const complete = repo.completeProcessing;
+	let release, reached;
+	const gate = new Promise((r) => { release = r; });
+	const atCompletion = new Promise((r) => { reached = r; });
+	repo.completeProcessing = async function (...args) {
+		reached();
+		await gate;
+		return complete.apply(this, args);
+	};
+
+	let worker;
+	try {
+		// Successful but unprocessed: verification applies it (held open here).
+		worker = verify();
+		await atCompletion;
+		assert.equal((await stored(id)).businessProcessed, false);
+
+		const during = await verify();
+		assert.equal(during.status, "pending");
+		assert.equal(during.subscription, undefined);
+	} finally {
+		release();
+		repo.completeProcessing = complete;
+	}
+	assert.equal((await worker).status, "successful");
+
+	const after = await verify();
+	assert.equal(after.status, "successful");
+	assert.equal(after.alreadyProcessed, true);
+	assert.equal((await stored(id)).businessProcessed, true);
+	assert.equal(inDays((await read(sub)).expiresAt), 40, "applied exactly once");
+});
