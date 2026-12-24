@@ -81,6 +81,11 @@ export interface Subscription {
 	suspensionReason?: string | null;
 	canceledAt?: string | null;
 	cancellationReason?: string | null;
+	disconnection?: {
+		status: "pending" | "succeeded" | "failed" | "not_required" | "manual_review";
+		reason?: string | null;
+		routers?: { routerId: string; name?: string | null; outcome: string; error?: string }[];
+	} | null;
 	manualAdjustmentDays?: number;
 	mikrotikError?: string | null;
 	mikrotikLastSyncAt?: string | null;

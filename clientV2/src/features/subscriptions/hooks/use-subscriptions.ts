@@ -92,7 +92,10 @@ export function useAdminSubscriptionActions() {
 		),
 		suspend: useAdminSubscriptionAction((v: { id: string; reason?: string }) => adminSubscriptionsApi.suspend(v.id, v.reason)),
 		resume: useAdminSubscriptionAction(adminSubscriptionsApi.resume),
-		cancel: useAdminSubscriptionAction((v: { id: string; reason?: string }) => adminSubscriptionsApi.cancel(v.id, v.reason)),
+		cancel: useAdminSubscriptionAction((v: { id: string; reason: string; confirmMistake?: boolean }) =>
+			adminSubscriptionsApi.cancel(v.id, v.reason, v.confirmMistake)
+		),
+		retryDisconnect: useAdminSubscriptionAction((v: { id: string }) => adminSubscriptionsApi.retryDisconnect(v.id)),
 		extend: useAdminSubscriptionAction((v: { id: string; days: number; reason?: string; idempotencyKey?: string }) =>
 			adminSubscriptionsApi.extend(v.id, v.days, v.reason, v.idempotencyKey)
 		),

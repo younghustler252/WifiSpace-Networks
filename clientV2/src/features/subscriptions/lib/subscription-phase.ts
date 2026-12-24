@@ -2,7 +2,7 @@ import type { Subscription } from "../types/subscriptions.types";
 
 export type SubscriptionPhase = "none" | "active" | "grace" | "expired" | "suspended" | "canceled";
 
-export type SubscriptionAction = "usage" | "extend" | "renew" | "change-plan" | "suspend" | "resume" | "cancel" | "force-expire";
+export type SubscriptionAction = "usage" | "extend" | "renew" | "change-plan" | "suspend" | "resume" | "cancel" | "retry-disconnect" | "force-expire";
 
 const timeOf = (iso?: string | null) => (iso ? new Date(iso).getTime() : 0);
 
@@ -59,11 +59,16 @@ export function getSubscriptionActions(subscription: Subscription): Subscription
 		case "grace":
 			return ["usage", "extend", "renew", "cancel"];
 		case "expired":
-			return ["usage", "renew", "extend"];
+			return ["usage", "renew", "extend", "cancel"];
 		case "suspended":
 			return ["usage", "resume", "cancel"];
+		case "canceled": {
+			const network = subscription.disconnection?.status;
+			const retryable = !network || ["pending", "failed", "manual_review"].includes(network);
+			return retryable ? ["usage", "retry-disconnect"] : ["usage"];
+		}
 		default:
-			return ["usage"];
+			return subscription.status === "pending" ? ["usage", "cancel"] : ["usage"];
 	}
 }
 

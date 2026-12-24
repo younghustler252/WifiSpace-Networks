@@ -49,6 +49,15 @@ function StatusTiles({ detail }: { detail: AdminSubscriptionDetail }) {
 	if (s.startsAt) tiles.push({ label: "Started", value: formatDate(s.startsAt) });
 	if (s.suspendedAt) tiles.push({ label: "Suspended", value: formatDate(s.suspendedAt), hint: s.suspensionReason ?? undefined });
 	if (s.canceledAt) tiles.push({ label: "Canceled", value: formatDate(s.canceledAt), hint: s.cancellationReason ?? undefined });
+	if (s.status === "canceled" && s.disconnection) {
+		const labels = { pending: "Pending", succeeded: "Disconnected", failed: "Failed", not_required: "Not required", manual_review: "Manual review" };
+		const unconfirmed = s.disconnection.routers?.filter((r) => r.outcome === "failed").map((r) => r.name ?? r.routerId);
+		tiles.push({
+			label: "Network disconnection",
+			value: labels[s.disconnection.status],
+			hint: [s.disconnection.reason, unconfirmed?.join(", ")].filter(Boolean).join(": ") || undefined,
+		});
+	}
 
 	if (tiles.length === 0) return null;
 

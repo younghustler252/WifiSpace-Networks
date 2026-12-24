@@ -2,6 +2,8 @@
 
 import { MoreHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { can } from "@/lib/rbac";
+import { useAuthStore } from "@/stores/auth.store";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -19,6 +21,7 @@ const LABELS: Record<SubscriptionAction, string> = {
 	suspend: "Suspend…",
 	resume: "Resume",
 	cancel: "Cancel…",
+	"retry-disconnect": "Retry disconnection",
 	"force-expire": "Force expire…",
 	usage: "View usage",
 };
@@ -27,7 +30,7 @@ const LABELS: Record<SubscriptionAction, string> = {
 const GROUPS: SubscriptionAction[][] = [
 	["usage", "extend", "renew"],
 	["change-plan", "suspend", "resume"],
-	["cancel", "force-expire"],
+	["retry-disconnect", "cancel", "force-expire"],
 ];
 
 const DESTRUCTIVE = new Set<SubscriptionAction>(["cancel", "force-expire"]);
@@ -38,7 +41,13 @@ interface SubscriptionActionsMenuProps {
 }
 
 export function SubscriptionActionsMenu({ subscription, onAction }: SubscriptionActionsMenuProps) {
-	const available = getSubscriptionActions(subscription);
+	const role = useAuthStore((s) => s.user?.role);
+	const granted = useAuthStore((s) => s.user?.permissions);
+	// Convenience only: the server enforces the same permission.
+	const mayCancel = can(role, "subscriptions:cancel", granted);
+	const available = getSubscriptionActions(subscription).filter(
+		(a) => mayCancel || (a !== "cancel" && a !== "retry-disconnect")
+	);
 	const groups = GROUPS.map((group) => group.filter((a) => available.includes(a))).filter((group) => group.length > 0);
 	if (groups.length === 0) return null;
 
