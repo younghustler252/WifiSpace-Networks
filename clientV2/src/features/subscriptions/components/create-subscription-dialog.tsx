@@ -74,7 +74,6 @@ export function CreateSubscriptionDialog({ account: preset, onClose }: { account
 			activate ? "Subscription activated" : "Subscription created",
 			res.data
 		);
-		toast.success(activate ? "Subscription activated" : "Subscription created");
 		onClose();
 	}
 

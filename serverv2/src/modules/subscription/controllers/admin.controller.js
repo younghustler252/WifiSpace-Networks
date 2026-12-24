@@ -28,8 +28,8 @@ export class AdminController {
 	};
 
 	createSubscription = async (req, res) => {
-		const subscription = await this.adminCreateSubscriptionUseCase.execute({ actorId: req.user.id, ...req.body, ip: req.ip });
-		return successResponse({ res, data: subscription.toJSON(), message: "Subscription created successfully", statusCode: 201 });
+		const { subscription, provisioning } = await this.adminCreateSubscriptionUseCase.execute({ actorId: req.user.id, ...req.body, ip: req.ip });
+		return successResponse({ res, data: { ...subscription.toJSON(), provisioning }, message: "Subscription created successfully", statusCode: 201 });
 	};
 
 	getAllSubscriptions = async (req, res) => {
