@@ -8,6 +8,7 @@ import { ProvisionSubscription } from "./usecases/provision-subscription.usecase
 import { MikrotikClient } from "../../infrastructure/networking/mikrotik/mikrotik.client.js";
 import { AccountProvisioningLock } from "./services/account-lock.service.js";
 import { DisconnectCanceledSubscription } from "./usecases/disconnect-canceled-subscription.usecase.js";
+import { RouterAccessService } from "./services/router-access.service.js";
 import { MikrotikManager } from "./mikrotik.manager.js";
 
 import { HotspotService } from "./services/hotspot.service.js";
@@ -19,6 +20,7 @@ export function registerProvisioning(container) {
 	container.register({
 		accountProvisioningLock: asClass(AccountProvisioningLock).singleton(),
 		disconnectCanceledSubscription: asClass(DisconnectCanceledSubscription).scoped(),
+		routerAccessService: asClass(RouterAccessService).scoped(),
 		networkExecutor: asClass(NetworkExecutor).scoped(),
 		networkService: asClass(NetworkService).scoped(),
 		routerProvisioningRepository: asClass(RouterProvisioningRepositoryMongo).singleton(),

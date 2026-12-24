@@ -865,3 +865,75 @@ t("status is rechecked right before the enable command", async () => {
 	assert.equal(result.skipped, "not_entitled");
 	assert.equal(user.disabled, "true");
 });
+
+// ---- termination and deletion ----------------------------------------------
+const run = (name, accountId, extra = {}) => container.createScope().resolve(name).execute({ actorId: String(ids()), accountId, ...extra });
+const rawAccount = (id) => mongoose.connection.collection("accounts").findOne({ _id: new mongoose.Types.ObjectId(id) });
+const assertStaysOff = async ({ router, load, manager, user }) => {
+	const subscription = await load();
+	for (const action of ["provision", "resume"]) {
+		assert.equal((await manager[action](subscription, { routerId: router.id })).skipped, "not_entitled");
+	}
+	assert.equal((await manager.moveRouter(subscription, { fromRouterId: router.id })).skipped, "superseded");
+	assert.equal(user.disabled, "true");
+	assert.equal(router.box.hotspot.length, 1, "router user preserved");
+};
+
+t("terminate disables, keeps the user, and is final", async () => {
+	const setup = await connected();
+	await run("terminateAccount", setup.account.id);
+	assert.equal(setup.router.box.active.length, 0);
+	await assertStaysOff(setup);
+	for (const name of ["resumeAccount", "suspendAccount", "pauseAccount"]) {
+		await assert.rejects(run(name, setup.account.id), /terminated/);
+	}
+	assert.ok(await Audit.exists({ entityId: setup.account.id, action: "ACCOUNT_TERMINATED" }));
+});
+
+t("delete disables before soft-deleting", async () => {
+	const setup = await connected();
+	await run("deleteAccount", setup.account.id);
+	assert.ok((await rawAccount(setup.account.id)).deletedAt);
+	await assertStaysOff(setup);
+	assert.ok(await Audit.exists({ entityId: setup.account.id, action: "ACCOUNT_DELETED" }));
+});
+
+t("an unreachable router blocks deletion until it can be confirmed", async () => {
+	const { router, account, user } = await connected();
+	router.box.down = true;
+	await assert.rejects(run("deleteAccount", account.id), /not deleted/);
+	let stored = await rawAccount(account.id);
+	assert.equal(stored.status, "terminated");
+	assert.ok(!stored.deletedAt);
+	await assert.rejects(run("terminateAccount", account.id), /not confirmed/);
+
+	router.box.down = false;
+	await run("deleteAccount", account.id);
+	stored = await rawAccount(account.id);
+	assert.ok(stored.deletedAt);
+	assert.equal(user.disabled, "true");
+});
+
+t("an unlocatable user needs a manual check; a never-activated account does not", async () => {
+	const used = await makeAccount();
+	await makeSub(used);
+	await assert.rejects(run("deleteAccount", used.id), /could not be located/);
+	await run("deleteAccount", used.id, { manualRouterCheck: true });
+	assert.ok((await rawAccount(used.id)).deletedAt);
+
+	const unused = await makeAccount();
+	await run("deleteAccount", unused.id);
+	assert.ok((await rawAccount(unused.id)).deletedAt);
+});
+
+t("termination waits for the account lock", async () => {
+	const { account, user } = await connected();
+	const lock = container.resolve("accountProvisioningLock");
+	await redis.set(lock.keyFor(account.id), "other", "PX", 700);
+	const termination = run("terminateAccount", account.id);
+	await sleep(300);
+	assert.equal(user.disabled, "false");
+	assert.equal((await rawAccount(account.id)).status, "active");
+	await termination;
+	assert.equal(user.disabled, "true");
+});

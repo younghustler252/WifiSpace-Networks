@@ -42,11 +42,19 @@ export class MikrotikManager {
 	}
 
 	moveRouter(subscription, metadata = {}) {
-		return this._locked(subscription, () => this._moveRouter(subscription, metadata));
+		return this._unlessClosed(subscription, () => this._moveRouter(subscription, metadata));
 	}
 
 	switchAccessMethod(subscription, metadata = {}) {
-		return this._locked(subscription, () => this._switchAccessMethod(subscription, metadata));
+		return this._unlessClosed(subscription, () => this._switchAccessMethod(subscription, metadata));
+	}
+
+	// Both remove router users, so neither runs for a terminated or deleted account.
+	_unlessClosed(subscription, work) {
+		return this._locked(subscription, async () => {
+			const account = await this.accountRepository.findById(subscription.accountId);
+			return !account || account.status === ACCOUNT_STATUSES.TERMINATED ? { success: true, skipped: "superseded" } : work();
+		});
 	}
 
 	_locked(subscription, work) {
