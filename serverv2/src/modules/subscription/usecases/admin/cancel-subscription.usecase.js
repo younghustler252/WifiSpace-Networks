@@ -3,7 +3,9 @@ import { NotFoundError, ValidationError, ConflictError } from "../../../../share
 import { SUBSCRIPTION_ERROR_CODES as CODES, SUBSCRIPTION_STATUSES, DISCONNECTION_STATUSES } from "../../domain/subscription.enum.js";
 
 export class CancelSubscription {
-	constructor({ subscriptionRepository, networkService, auditService }) {
+	constructor({ subscriptionRepository, networkService, auditService, accountProvisioningLock }) {
+		this.accountProvisioningLock = accountProvisioningLock;
+		this.lockWaitMs = 10000;
 		this.subscriptionRepository = subscriptionRepository;
 		this.networkService = networkService;
 		this.auditService = auditService;
@@ -13,6 +15,30 @@ export class CancelSubscription {
 		const cleanReason = String(reason ?? "").trim();
 		if (!cleanReason) throw new ValidationError("A cancellation reason is required", CODES.CANCELLATION_REASON_REQUIRED);
 
+		const found = await this.subscriptionRepository.findById(subscriptionId);
+		if (!found) throw new NotFoundError("Subscription not found", CODES.SUBSCRIPTION_NOT_FOUND);
+
+		// The status changes under the same lock as router changes, so it cannot
+		// land in the middle of an activation or a restoration.
+		let result;
+		try {
+			await this.accountProvisioningLock.withLock(found.accountId, async (lock) => {
+				result = await this._transition({ actorId, subscriptionId, cleanReason, confirmMistake, ip, lock });
+			}, { waitMs: this.lockWaitMs });
+		} catch (error) {
+			// If the record was already written, carry on and queue the disconnection.
+			if (!result) {
+				if (["LOCK_BUSY", "LOCK_LOST", "LOCK_UNAVAILABLE"].includes(error.code)) {
+					throw new ConflictError("The subscription was not canceled: network access for this account is being updated. Try again shortly.", CODES.SUBSCRIPTION_CHANGED);
+				}
+				throw error;
+			}
+		}
+
+		return this._queueDisconnection(result);
+	}
+
+	async _transition({ actorId, subscriptionId, cleanReason, confirmMistake, ip, lock }) {
 		const subscription = await this.subscriptionRepository.findById(subscriptionId);
 		if (!subscription) throw new NotFoundError("Subscription not found", CODES.SUBSCRIPTION_NOT_FOUND);
 
@@ -39,6 +65,7 @@ export class CancelSubscription {
 		subscription.cancel(cleanReason, { actorId, previousStatus: previous.status });
 		subscription.nextRenewalDate = null;
 
+		await lock.assertHeld();
 		const updated = await this.subscriptionRepository.cancelIfUnchanged(subscription, previous, disconnection);
 		if (!updated) {
 			throw new ConflictError("This subscription changed while you were canceling it. Reload and try again.", CODES.SUBSCRIPTION_CHANGED);
@@ -51,7 +78,11 @@ export class CancelSubscription {
 			ip
 		});
 
-		if (skipReason) return updated;
+		return { updated, disconnection };
+	}
+
+	async _queueDisconnection({ updated, disconnection }) {
+		if (disconnection.status !== DISCONNECTION_STATUSES.PENDING) return updated;
 
 		const queued = await this.networkService.cancelDisconnect(updated, { requestId: disconnection.requestId });
 		if (queued.success) return updated;

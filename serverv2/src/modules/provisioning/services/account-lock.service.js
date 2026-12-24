@@ -22,15 +22,37 @@ export class AccountProvisioningLock {
 		return `lock:provisioning:account:${accountId}`;
 	}
 
-	async withLock(accountId, work) {
+	// Fails instead of hanging when Redis does not answer.
+	async _acquire(key, token) {
+		const attempt = this.redisClient.set(key, token, "PX", this.ttlMs, "NX");
+		let timer;
+		try {
+			return await Promise.race([
+				attempt,
+				new Promise((_, reject) => {
+					timer = setTimeout(() => reject(Object.assign(new Error("Redis did not answer"), { code: "LOCK_UNAVAILABLE" })), this.checkTimeoutMs);
+				})
+			]);
+		} catch (error) {
+			// If it succeeds late, give the lock straight back.
+			attempt.then((ok) => ok && this.redisClient.eval(RELEASE, 1, key, token)).catch(() => {});
+			throw error;
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	async withLock(accountId, work, { waitMs = this.waitMs } = {}) {
 		if (!accountId) throw new Error("accountId is required to lock provisioning");
 
 		const key = this.keyFor(accountId);
 		const token = crypto.randomUUID();
-		const deadline = Date.now() + this.waitMs;
+		const deadline = Date.now() + waitMs;
 
-		while (!(await this.redisClient.set(key, token, "PX", this.ttlMs, "NX"))) {
-			if (Date.now() >= deadline) throw new Error("Another network operation is still running for this account");
+		while (!(await this._acquire(key, token))) {
+			if (Date.now() >= deadline) {
+				throw Object.assign(new Error("Another network operation is still running for this account"), { code: "LOCK_BUSY" });
+			}
 			await sleep(this.pollMs);
 		}
 

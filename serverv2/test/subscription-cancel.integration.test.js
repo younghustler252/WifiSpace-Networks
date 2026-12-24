@@ -117,6 +117,11 @@ async function makeRouter(host) {
 	return { id: String(_id), host, box: routers[host] };
 }
 
+// A provisioning record is what links a router to an account.
+const link = (account, ...linked) => mongoose.connection.collection("routerprovisionings").insertMany(
+	linked.map((r) => ({ accountId: new mongoose.Types.ObjectId(account.id), routerId: new mongoose.Types.ObjectId(r.id), status: "synced" }))
+);
+
 const addUser = (router, table, name, sessions = 1) => {
 	router.box[table].push({ ".id": `*${name}`, name, disabled: "false" });
 	for (let i = 0; i < sessions; i++) router.box.active.push({ ".id": `*s${name}${i}`, user: name });
@@ -205,6 +210,7 @@ t("cancel is immediate, keeps history and audit, and leaves money alone", async 
 	const router = await makeRouter("r1");
 	const account = await makeAccount();
 	addUser(router, "hotspot", account.wsnId, 2);
+	await link(account, router);
 	const id = await makeSub(account, { autoRenewEnabled: true });
 	const paymentId = ids();
 	await Payment.collection.insertOne({ _id: paymentId, subscriptionId: id, accountId: account.id, status: "successful", amount: { total: 1000 }, idempotencyKey: "k1" });
@@ -247,6 +253,7 @@ t("the real BullMQ worker completes a disconnection", async () => {
 	const router = await makeRouter("r1");
 	const account = await makeAccount();
 	addUser(router, "hotspot", account.wsnId);
+	await link(account, router);
 	const id = await makeSub(account);
 	await cancel(await makeUser(), id);
 
@@ -282,6 +289,7 @@ t("cancelling an older subscription never touches the active one's access", asyn
 	const router = await makeRouter("r1");
 	const account = await makeAccount();
 	addUser(router, "hotspot", account.wsnId);
+	await link(account, router);
 	const old = await makeSub(account, { status: "suspended" });
 	const current = await makeSub(account);
 
@@ -296,6 +304,7 @@ t("a delayed job leaves a newer subscription connected", async () => {
 	const router = await makeRouter("r1");
 	const account = await makeAccount();
 	addUser(router, "hotspot", account.wsnId);
+	await link(account, router);
 	const old = await makeSub(account);
 	await cancel(await makeUser(), old);
 	await makeSub(account);
@@ -310,6 +319,7 @@ t("a purchase landing mid-disconnect gets its access restored", async () => {
 	const router = await makeRouter("r1");
 	const account = await makeAccount();
 	addUser(router, "hotspot", account.wsnId);
+	await link(account, router);
 	const old = await makeSub(account);
 	await cancel(await makeUser(), old);
 
@@ -328,6 +338,7 @@ t("a late activation job cannot re-enable a canceled subscription", async () => 
 	const router = await makeRouter("r1");
 	const account = await makeAccount();
 	addUser(router, "hotspot", account.wsnId);
+	await link(account, router);
 	const id = await makeSub(account);
 	// As the activation job would: loaded while still active.
 	const stale = await container.resolve("subscriptionRepository").findById(id);
@@ -345,6 +356,7 @@ t("activation waits for a running disconnection, then wins", async () => {
 	const router = await makeRouter("r1");
 	const account = await makeAccount();
 	addUser(router, "hotspot", account.wsnId);
+	await link(account, router);
 	const old = await makeSub(account);
 	await cancel(await makeUser(), old);
 
@@ -395,6 +407,7 @@ t("unreachable router stays pending, then failed, and can be retried", async () 
 	const account = await makeAccount();
 	addUser(up, "hotspot", account.wsnId);
 	addUser(down, "hotspot", account.wsnId);
+	await link(account, up, down);
 	down.box.down = true;
 	const id = await makeSub(account);
 	await cancel(admin, id);
@@ -425,7 +438,9 @@ t("unreachable router stays pending, then failed, and can be retried", async () 
 t("the real worker marks failure on its last attempt", async () => {
 	const router = await makeRouter("r1");
 	router.box.down = true;
-	const id = await makeSub(await makeAccount());
+	const account = await makeAccount();
+	await link(account, router);
+	const id = await makeSub(account);
 	await cancel(await makeUser(), id);
 	const [job] = await waiting();
 	await job.remove();
@@ -441,6 +456,7 @@ t("a router that does not actually disable the user is a failure", async () => {
 	const router = await makeRouter("r1");
 	const account = await makeAccount();
 	addUser(router, "hotspot", account.wsnId);
+	await link(account, router);
 	router.box.ignoreDisable = true;
 	const id = await makeSub(account);
 	await cancel(await makeUser(), id);
@@ -452,6 +468,7 @@ t("no matching wsnId anywhere goes to manual review and changes nothing", async 
 	const router = await makeRouter("r1");
 	const account = await makeAccount();
 	addUser(router, "hotspot", `${account.wsnId}X`);
+	await link(account, router);
 	const id = await makeSub(account);
 	await cancel(await makeUser(), id);
 	await drain();
@@ -538,19 +555,43 @@ t("an assigned hotspot router is checked without a provisioning record", async (
 	assert.equal(router.box.hotspot[0].disabled, "true");
 });
 
-t("an offline router that cannot serve the account is ignored", async () => {
+t("unlinked routers are never contacted, whatever services they list", async () => {
 	const router = await makeRouter("r1");
-	const other = await makeRouter("pppoe-only");
+	const other = await makeRouter("unlinked");
 	other.box.down = true;
-	await mongoose.model("Router").collection.updateOne({ host: "pppoe-only" }, { $set: { supportedServices: ["pppoe"] } });
+	await mongoose.model("Router").collection.updateOne({ host: "unlinked" }, { $set: { supportedServices: [] } });
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	await link(account, router);
+	const id = await makeSub(account);
+	await cancel(await makeUser(), id);
+	assert.deepEqual(await drain(), []);
+	assert.equal((await read(id)).disconnection.status, "succeeded");
+	assert.ok(fakeClient.log.every((c) => c.host === "r1"));
+});
+
+t("no linked router means manual review without contacting any", async () => {
+	const router = await makeRouter("r1");
 	const account = await makeAccount();
 	addUser(router, "hotspot", account.wsnId);
 	const id = await makeSub(account);
 	await cancel(await makeUser(), id);
-	assert.deepEqual(await drain(), []);
-	const sub = await read(id);
-	assert.equal(sub.disconnection.status, "succeeded");
-	assert.deepEqual(sub.disconnection.routers.map((r) => r.name), ["r1"]);
+	await drain();
+	assert.equal((await read(id)).disconnection.status, "manual_review");
+	assert.equal(fakeClient.log.length, 0);
+});
+
+t("a hotspot session links a router", async () => {
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	await mongoose.connection.collection("hotspotsessions").insertOne({
+		accountId: new mongoose.Types.ObjectId(account.id), routerId: new mongoose.Types.ObjectId(router.id), macAddress: "AA:BB:CC:DD:EE:01"
+	});
+	const id = await makeSub(account);
+	await cancel(await makeUser(), id);
+	await drain();
+	assert.equal((await read(id)).disconnection.status, "succeeded");
 });
 
 // ---- restoration -----------------------------------------------------------
@@ -559,6 +600,7 @@ t("a failed restoration stays visible and succeeds on retry", async () => {
 	const router = await makeRouter("r1");
 	const account = await makeAccount();
 	addUser(router, "hotspot", account.wsnId);
+	await link(account, router);
 	const old = await makeSub(account);
 	await cancel(admin, old);
 
@@ -611,4 +653,75 @@ t("a failed or hanging renewal blocks further router writes", async () => {
 		Object.assign(lock, settings);
 		await redis.del(lock.keyFor("b"));
 	}
+});
+
+// ---- restoration races -----------------------------------------------------
+async function purchaseMidDisconnect(onEnable) {
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	await link(account, router);
+	const old = await makeSub(account);
+	await cancel(await makeUser(), old);
+	let newer;
+	fakeClient.hook = async (host, command, params) => {
+		if (params.includes("=disabled=yes") && !newer) newer = await makeSub(account);
+		if (params.includes("=disabled=no")) await onEnable(newer);
+	};
+	return { router, old, newer: () => newer };
+}
+
+t("canceling the newer subscription waits for a running restoration", async () => {
+	const admin = await makeUser();
+	let second;
+	let status;
+	const { router, old, newer } = await purchaseMidDisconnect(async (id) => {
+		second = cancel(admin, id);
+		await sleep(400);
+		status = (await read(id)).status;
+	});
+	await drain();
+	assert.equal(status, "active", "not canceled while the lock is held");
+	assert.equal((await second).status, 200);
+	await drain();
+	assert.equal(router.box.hotspot[0].disabled, "true");
+	assert.equal((await read(newer())).disconnection.status, "succeeded");
+	assert.equal((await read(old)).disconnection.status, "not_required");
+});
+
+t("access is taken back if the entitlement ends during the enable", async () => {
+	const { router, old } = await purchaseMidDisconnect((id) => Sub.updateOne({ _id: id }, { status: "expired" }));
+	await drain();
+	assert.equal(router.box.hotspot[0].disabled, "true");
+	assert.equal((await read(old)).disconnection.status, "succeeded");
+});
+
+t("nothing is enabled if the entitlement ends before the enable", async () => {
+	const { router, old, newer } = await purchaseMidDisconnect(async () => {});
+	const repo = container.resolve("subscriptionRepository");
+	const lookup = repo.findByAccountId;
+	let lookups = 0;
+	// Let the restore begin, then expire the newer one just before the enable.
+	repo.findByAccountId = async function (accountId) {
+		if (newer() && ++lookups === 2) await Sub.updateOne({ _id: newer() }, { status: "expired" });
+		return lookup.call(this, accountId);
+	};
+	try {
+		await drain();
+	} finally {
+		repo.findByAccountId = lookup;
+	}
+	assert.ok(!fakeClient.log.some((c) => c.params.includes("=disabled=no")), "no enable was sent");
+	assert.equal(router.box.hotspot[0].disabled, "true");
+	assert.equal((await read(old)).disconnection.status, "succeeded");
+});
+
+t("a busy lock rejects the cancellation and changes nothing", async () => {
+	const account = await makeAccount();
+	const id = await makeSub(account);
+	const admin = await makeUser();
+	const lock = container.resolve("accountProvisioningLock");
+	await redis.set(lock.keyFor(account.id), "other", "PX", 20000);
+	assert.equal((await cancel(admin, id)).status, 409);
+	assert.equal((await read(id)).status, "active");
 });

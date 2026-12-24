@@ -37,6 +37,10 @@ export class HotspotSessionRepositoryMongo extends BaseRepository {
 		return this.mapOne(doc);
 	}
 
+	async findRouterIdsByAccount(accountId) {
+		return (await this.model.distinct("routerId", { accountId })).map(String);
+	}
+
 	async findByAccountAndRouter(accountId, routerId) {
 		return this.findOne({ filter: { accountId, routerId } });
 	}

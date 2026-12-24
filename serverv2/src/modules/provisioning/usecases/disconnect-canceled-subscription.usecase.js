@@ -1,6 +1,5 @@
 import { DISCONNECTION_STATUSES as STATUS, SUBSCRIPTION_STATUSES } from "../../subscription/domain/subscription.enum.js";
 import { ACCOUNT_STATUSES } from "../../account/domain/account.enum.js";
-import { SERVICE_TYPES } from "../../../shared/constants/service-type.enum.js";
 
 const SESSION_REMOVAL_ATTEMPTS = 3;
 
@@ -9,7 +8,7 @@ const isDisabled = (user) => ["true", "yes"].includes(String(user?.disabled));
 // Disables the router user of a canceled subscription. The router user is never
 // deleted, and the only identity trusted is an exact wsnId match.
 export class DisconnectCanceledSubscription {
-	constructor({ subscriptionRepository, accountRepository, routerRepository, routerProvisioningRepository, mikrotikManager, accountProvisioningLock, auditService }) {
+	constructor({ subscriptionRepository, accountRepository, routerRepository, routerProvisioningRepository, mikrotikManager, accountProvisioningLock, hotspotSessionRepository, auditService }) {
 		this.subscriptionRepository = subscriptionRepository;
 		this.accountRepository = accountRepository;
 		this.routerRepository = routerRepository;
@@ -17,6 +16,7 @@ export class DisconnectCanceledSubscription {
 		this.mikrotikManager = mikrotikManager;
 		this.accountProvisioningLock = accountProvisioningLock;
 		this.auditService = auditService;
+		this.hotspotSessionRepository = hotspotSessionRepository;
 	}
 
 	async execute({ subscriptionId, requestId, isFinalAttempt = false }) {
@@ -71,7 +71,7 @@ export class DisconnectCanceledSubscription {
 
 		const routerIds = [...new Set([...(await this._relevantRouterIds(account)), ...touched])];
 		if (!routerIds.length) {
-			return this._record(subscription, requestId, { status: STATUS.MANUAL_REVIEW, reason: "No compatible or linked router to check" });
+			return this._record(subscription, requestId, { status: STATUS.MANUAL_REVIEW, reason: "No router is linked to this account, so its identity cannot be established" });
 		}
 
 		const service = this.mikrotikManager.getService(account);
@@ -104,27 +104,18 @@ export class DisconnectCanceledSubscription {
 			return this._record(subscription, requestId, { status: STATUS.SUCCEEDED, reason: null, routers });
 		}
 
-		return this._record(subscription, requestId, { status: STATUS.MANUAL_REVIEW, reason: `No router has a user named ${account.wsnId}`, routers });
+		return this._record(subscription, requestId, { status: STATUS.MANUAL_REVIEW, reason: `No linked router has a user named ${account.wsnId}`, routers });
 	}
 
-	// Linked routers (assigned or in provisioning history) are always checked.
-	// Others only if enabled and able to serve this kind of account.
+	// Only routers with evidence linking them to this account: assigned,
+	// provisioned by this app, or connected through. Never a broad scan; with no
+	// link the case goes to manual review.
 	async _relevantRouterIds(account) {
-		const ids = new Set();
 		const assigned = account.routerId ?? (await this.accountRepository.findStoredRouterId(account.id));
-		if (assigned) ids.add(String(assigned));
-		for (const entry of await this.routerProvisioningRepository.findByAccount(account.id)) {
-			if (entry.routerId) ids.add(String(entry.routerId));
-		}
+		const provisioned = await this.routerProvisioningRepository.findByAccount(account.id);
+		const connected = await this.hotspotSessionRepository.findRouterIdsByAccount(account.id);
 
-		// IPoE users live in the router's hotspot table.
-		const types = [account.serviceType, ...(account.accessMethod === "ipoe" ? [SERVICE_TYPES.HOTSPOT] : [])];
-		for (const router of await this.routerRepository.findEnabled()) {
-			// No declared services means unknown, so it is checked.
-			if (!router.supportedServices?.length || types.some((type) => router.supports(type))) ids.add(String(router.id));
-		}
-
-		return [...ids];
+		return [...new Set([assigned, ...provisioned.map((entry) => entry.routerId), ...connected].filter(Boolean).map(String))];
 	}
 
 	async _inspect(routerId, account, service, touched) {
@@ -169,10 +160,6 @@ export class DisconnectCanceledSubscription {
 	// Re-enables what this cancellation disabled, and only reports it once the
 	// router confirms. A queued activation job is not proof of access.
 	async _restore({ subscription, requestId, isFinalAttempt, account, lock }, routers) {
-		if (account?.status !== ACCOUNT_STATUSES.ACTIVE) {
-			return this._record(subscription, requestId, { status: STATUS.NOT_REQUIRED, reason: "The account is not active, so it was left disabled", routers });
-		}
-
 		const service = this.mikrotikManager.getService(account);
 		const results = await Promise.all(routers.map(async (entry) => {
 			if (!entry.touched) return entry;
@@ -185,6 +172,8 @@ export class DisconnectCanceledSubscription {
 				if (!user) throw new Error("The router user can no longer be found");
 				if (isDisabled(user)) {
 					await lock.assertHeld();
+					// Checked immediately before each enable: never without a live entitlement.
+					if (!(await this._mayEnable(subscription))) return { routerId, name, outcome: "disabled", touched: true };
 					await service.resumeUser(router, account.wsnId);
 					if (isDisabled(await service.getUser(router, account.wsnId))) throw new Error("The router did not confirm the user is enabled");
 				}
@@ -194,6 +183,12 @@ export class DisconnectCanceledSubscription {
 			}
 		}));
 
+		// Force expire, suspension or time can end it while the routers were being
+		// changed, so look again and take back anything that was enabled.
+		if (!(await this._mayEnable(subscription))) {
+			return this._disableAgain({ subscription, requestId, isFinalAttempt, account, lock }, service, results);
+		}
+
 		const failed = results.filter((r) => r.outcome === "restore_failed");
 		if (failed.length) {
 			const reason = `A newer subscription is active, but access could not be restored on ${failed.length} router(s)`;
@@ -201,6 +196,30 @@ export class DisconnectCanceledSubscription {
 		}
 
 		return this._record(subscription, requestId, { status: STATUS.NOT_REQUIRED, reason: "A newer subscription is active; access was confirmed", routers: results });
+	}
+
+	// Whether some other subscription entitles this account to be online now.
+	async _mayEnable(subscription) {
+		const account = await this.accountRepository.findById(subscription.accountId);
+		if (account?.status !== ACCOUNT_STATUSES.ACTIVE) return false;
+		return Boolean(await this._entitledSubscription(subscription));
+	}
+
+	async _disableAgain({ subscription, requestId, isFinalAttempt, account, lock }, service, results) {
+		const routers = await Promise.all(results.map(async (entry) => {
+			if (!entry.touched && entry.outcome !== "restored") return entry;
+			const { routerId, name } = entry;
+			const router = await this.routerRepository.findById(routerId);
+			if (!router) return { routerId, name, outcome: "failed", error: "Router record not found", touched: true };
+			// _disable leaves the user alone only if a subscription is live again.
+			return this._disable({ routerId, name, touched: true }, router, account, service, subscription, lock);
+		}));
+
+		if (routers.some((r) => r.outcome === "failed" || r.outcome === "left_enabled")) {
+			return this._retryLater({ subscription, requestId }, isFinalAttempt ? STATUS.FAILED : STATUS.PENDING, "Access could not be confirmed as disabled", routers);
+		}
+
+		return this._record(subscription, requestId, { status: STATUS.SUCCEEDED, reason: "No subscription is currently entitled, so access stays disabled", routers });
 	}
 
 	// Saves the visible state, then throws so the queue retries.
