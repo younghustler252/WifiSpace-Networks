@@ -59,7 +59,7 @@ export class DisconnectCanceledSubscription {
 		const account = await this.accountRepository.findById(subscription.accountId);
 		const context = { subscription, requestId, isFinalAttempt, account, lock };
 
-		if (await this._entitledSubscription(subscription)) {
+		if (await this._mayEnable(subscription)) {
 			// An earlier attempt may already have disabled this customer.
 			if (touched.size) return this._restore(context, previous);
 			return this._record(subscription, requestId, { status: STATUS.NOT_REQUIRED, reason: "Another subscription on this account is active" });
@@ -88,7 +88,9 @@ export class DisconnectCanceledSubscription {
 		));
 
 		// A new purchase may have landed while the routers were being changed.
-		if (await this._entitledSubscription(subscription)) return this._restore(context, routers);
+		if (await this._mayEnable(subscription)) return this._restore(context, routers);
+		// A router was left enabled, but the account or subscription has since ended.
+		if (routers.some((r) => r.outcome === "left_enabled")) return this._disableAgain(context, service, routers);
 
 		const failed = routers.filter((r) => r.outcome === "failed");
 		if (failed.length) {
@@ -136,7 +138,7 @@ export class DisconnectCanceledSubscription {
 	async _disable(entry, router, account, service, subscription, lock) {
 		try {
 			await lock.assertHeld();
-			if (await this._entitledSubscription(subscription)) return { ...entry, outcome: "left_enabled" };
+			if (await this._mayEnable(subscription)) return { ...entry, outcome: "left_enabled" };
 
 			await service.suspendUser(router, account.wsnId);
 
@@ -207,19 +209,26 @@ export class DisconnectCanceledSubscription {
 
 	async _disableAgain({ subscription, requestId, isFinalAttempt, account, lock }, service, results) {
 		const routers = await Promise.all(results.map(async (entry) => {
-			if (!entry.touched && entry.outcome !== "restored") return entry;
+			if (entry.outcome === "not_found" || entry.outcome === "router_missing") return entry;
 			const { routerId, name } = entry;
 			const router = await this.routerRepository.findById(routerId);
 			if (!router) return { routerId, name, outcome: "failed", error: "Router record not found", touched: true };
 			// _disable leaves the user alone only if a subscription is live again.
-			return this._disable({ routerId, name, touched: true }, router, account, service, subscription, lock);
+			return this._disable({ routerId, name, touched: entry.touched || entry.outcome === "restored" }, router, account, service, subscription, lock);
 		}));
 
 		if (routers.some((r) => r.outcome === "failed" || r.outcome === "left_enabled")) {
 			return this._retryLater({ subscription, requestId }, isFinalAttempt ? STATUS.FAILED : STATUS.PENDING, "Access could not be confirmed as disabled", routers);
 		}
 
-		return this._record(subscription, requestId, { status: STATUS.SUCCEEDED, reason: "No subscription is currently entitled, so access stays disabled", routers });
+		const confirmed = routers.some((r) => r.outcome === "disabled") && !routers.some((r) => r.outcome === "router_missing");
+		return this._record(subscription, requestId, {
+			status: confirmed ? STATUS.SUCCEEDED : STATUS.MANUAL_REVIEW,
+			reason: confirmed
+				? "The account is not active or has no current subscription, so access is disabled"
+				: "Access could not be confirmed on every linked router",
+			routers
+		});
 	}
 
 	// Saves the visible state, then throws so the queue retries.

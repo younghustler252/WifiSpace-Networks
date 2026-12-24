@@ -725,3 +725,59 @@ t("a busy lock rejects the cancellation and changes nothing", async () => {
 	assert.equal((await cancel(admin, id)).status, 409);
 	assert.equal((await read(id)).status, "active");
 });
+
+// ---- account suspension ----------------------------------------------------
+const suspend = (accountId) => mongoose.connection.collection("accounts")
+	.updateOne({ _id: new mongoose.Types.ObjectId(accountId) }, { $set: { status: "suspended" } });
+const accountOf = async (subId) => String((await read(subId)).accountId);
+
+t("a suspended account is disconnected even with another subscription", async () => {
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	await link(account, router);
+	const old = await makeSub(account, { status: "suspended" });
+	await makeSub(account);
+	await suspend(account.id);
+	await cancel(await makeUser(), old);
+	await drain();
+	assert.equal((await read(old)).disconnection.status, "succeeded");
+	assert.equal(router.box.hotspot[0].disabled, "true");
+});
+
+t("suspension during the enable takes access back", async () => {
+	const { router, old } = await purchaseMidDisconnect(async (id) => suspend(await accountOf(id)));
+	await drain();
+	assert.ok(fakeClient.log.some((c) => c.params.includes("=disabled=no")), "the enable was attempted");
+	assert.equal(router.box.hotspot[0].disabled, "true");
+	assert.equal((await read(old)).disconnection.status, "succeeded");
+});
+
+t("suspension just after a router was left enabled still disables it", async () => {
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	await link(account, router);
+	const old = await makeSub(account);
+	await cancel(await makeUser(), old);
+
+	const repo = container.resolve("subscriptionRepository");
+	const lookup = repo.findByAccountId;
+	let calls = 0;
+	// A purchase appears before the disable; the account is suspended right after that check.
+	repo.findByAccountId = async function (accountId) {
+		calls++;
+		if (calls === 2) await makeSub(account);
+		const found = await lookup.call(this, accountId);
+		if (calls === 2) await suspend(account.id);
+		return found;
+	};
+	try {
+		await drain();
+	} finally {
+		repo.findByAccountId = lookup;
+	}
+	assert.equal(router.box.hotspot[0].disabled, "true");
+	assert.equal(router.box.active.length, 0);
+	assert.equal((await read(old)).disconnection.status, "succeeded");
+});

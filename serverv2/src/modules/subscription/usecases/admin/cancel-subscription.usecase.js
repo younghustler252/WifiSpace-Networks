@@ -1,9 +1,11 @@
 import crypto from "crypto";
+import { ACCOUNT_STATUSES } from "../../../account/domain/account.enum.js";
 import { NotFoundError, ValidationError, ConflictError } from "../../../../shared/errors/domain.errors.js";
 import { SUBSCRIPTION_ERROR_CODES as CODES, SUBSCRIPTION_STATUSES, DISCONNECTION_STATUSES } from "../../domain/subscription.enum.js";
 
 export class CancelSubscription {
-	constructor({ subscriptionRepository, networkService, auditService, accountProvisioningLock }) {
+	constructor({ subscriptionRepository, accountRepository, networkService, auditService, accountProvisioningLock }) {
+		this.accountRepository = accountRepository;
 		this.accountProvisioningLock = accountProvisioningLock;
 		this.lockWaitMs = 10000;
 		this.subscriptionRepository = subscriptionRepository;
@@ -95,6 +97,10 @@ export class CancelSubscription {
 	async _reasonToLeaveRouterAlone(subscription) {
 		if (subscription.status === SUBSCRIPTION_STATUSES.EXPIRED) return "The subscription had already expired";
 		if (subscription.status === SUBSCRIPTION_STATUSES.PENDING) return "The subscription was never activated";
+
+		// Access is kept only for an active account with another live subscription.
+		const account = await this.accountRepository.findById(subscription.accountId);
+		if (account?.status !== ACCOUNT_STATUSES.ACTIVE) return null;
 
 		const all = await this.subscriptionRepository.findByAccountId(subscription.accountId);
 		return all.some((other) => other.id !== subscription.id && other.grantsAccess())
