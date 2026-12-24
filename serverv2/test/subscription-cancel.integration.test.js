@@ -1,0 +1,526 @@
+// Real app, MongoDB, Redis, queue and lock. Only the MikroTik connection is faked.
+//   MONGO_TEST_URI=mongodb://127.0.0.1:27017/x REDIS_TEST_URL=redis://127.0.0.1:6379/15 npm test
+import test, { before, beforeEach, after } from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+
+const mongoUri = process.env.MONGO_TEST_URI;
+const redisUrl = process.env.REDIS_TEST_URL;
+const skip = mongoUri && redisUrl ? false : "MONGO_TEST_URI and REDIS_TEST_URL are required";
+
+let mongoose, container, asValue, server, base, queue, redis, createWorker, runJob, Sub, Audit, Payment;
+let routers = {};
+const ids = () => new mongoose.Types.ObjectId();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---- fake RouterOS --------------------------------------------------------
+const fakeClient = {
+	log: [],
+	hook: null,
+	async execute(router, command, params = []) {
+		const box = routers[router.host];
+		if (!box || box.down) throw new Error("Router unreachable");
+		this.log.push({ host: router.host, command, params });
+		if (this.hook) await this.hook(router.host, command, params);
+
+		const arg = (key) => params.find((p) => p.startsWith(`=${key}=`) || p.startsWith(`?${key}=`))?.slice(key.length + 2);
+		const table = command.startsWith("/ppp/secret") || command.startsWith("/ip/hotspot/user") ? (command.startsWith("/ppp") ? box.ppp : box.hotspot) : null;
+
+		if (command.endsWith("/user/print") || command === "/ppp/secret/print") {
+			return table.filter((u) => !arg("name") || u.name === arg("name")).map((u) => ({ ...u }));
+		}
+		if (command.endsWith("/user/set") || command === "/ppp/secret/set") {
+			const user = table.find((u) => u[".id"] === arg(".id"));
+			if (arg("disabled") && !box.ignoreDisable) user.disabled = arg("disabled") === "yes" ? "true" : "false";
+			return [];
+		}
+		if (command.endsWith("/user/add") || command === "/ppp/secret/add") {
+			table.push({ ".id": `*${table.length + 1}`, name: arg("name"), disabled: "false" });
+			return [];
+		}
+		if (command.endsWith("/active/print")) {
+			const name = arg("user") ?? arg("name");
+			return box.active.filter((s) => !name || s.user === name).map((s) => ({ ...s }));
+		}
+		if (command.endsWith("/active/remove")) {
+			box.active = box.active.filter((s) => s[".id"] !== arg(".id"));
+			return [];
+		}
+		if (command.endsWith("/remove")) throw new Error(`Unexpected removal: ${command}`);
+		return [];
+	}
+};
+
+before(async () => {
+	if (skip) return;
+	Object.assign(process.env, {
+		NODE_ENV: "test", REDIS_URL: redisUrl,
+		JWT_SECRET: "test-secret", JWT_REFRESH_SECRET: "test-refresh", JWT_ACCESS_EXPIRES_IN: "1h",
+		CREDENTIAL_ENCRYPTION_KEY: randomBytes(32).toString("hex"),
+		PAYSTACK_SECRET_KEY: "sk_test_x", BREVO_API_KEY: "x", BREVO_SENDER_EMAIL: "a@b.co", BREVO_SENDER_NAME: "x",
+		CLOUDINARY_CLOUD_NAME: "x", CLOUDINARY_API_KEY: "x", CLOUDINARY_API_SECRET: "x"
+	});
+	({ default: mongoose } = await import("mongoose"));
+	({ asValue } = await import("awilix"));
+	await mongoose.connect(mongoUri, { dbName: `ws_cancel_${process.pid}_${Date.now()}` });
+
+	({ container } = await import("../src/container/index.js"));
+	container.register({ mikrotikClient: asValue(fakeClient) });
+	const { default: app } = await import("../src/app.js");
+	({ provisioningQueue: queue } = await import("../src/infrastructure/jobs/queues/provisioning.queue.js"));
+	({ connection: redis } = await import("../src/infrastructure/jobs/connection.js"));
+	({ createProvisioningWorker: createWorker, runProvisioningJob: runJob } = await import("../src/infrastructure/jobs/workers/provision.worker.js"));
+	({ default: Sub } = await import("../src/modules/subscription/database/subscription.model.js"));
+	({ default: Audit } = await import("../src/modules/audit/database/audit.model.js"));
+	({ default: Payment } = await import("../src/modules/payment/database/payment.model.js"));
+	await Sub.init();
+
+	server = app.listen(0);
+	base = `http://127.0.0.1:${server.address().port}/api/subscriptions/admin`;
+});
+
+beforeEach(async () => {
+	if (skip) return;
+	for (const c of Object.values(mongoose.connection.collections)) await c.deleteMany({});
+	await redis.flushdb();
+	fakeClient.log = [];
+	fakeClient.hook = null;
+	routers = {};
+});
+
+after(async () => {
+	if (!skip) {
+		await mongoose.connection.dropDatabase();
+		await mongoose.disconnect();
+		server.close();
+	}
+	setTimeout(() => process.exit(process.exitCode ?? 0), 100);
+});
+
+// ---- fixtures -------------------------------------------------------------
+async function makeUser(role = "superadmin", permissions) {
+	const _id = ids();
+	await mongoose.model("User").collection.insertOne({
+		_id, role, permissions: permissions ?? [], status: "active", isVerified: true,
+		firstName: "T", lastName: "U", email: `${_id}@example.test`
+	});
+	return { id: String(_id), token: container.resolve("tokenService").generateAccessToken({ sub: String(_id), id: String(_id), role }) };
+}
+
+async function makeRouter(host) {
+	const _id = ids();
+	routers[host] = { hotspot: [], ppp: [], active: [], down: false };
+	await mongoose.model("Router").collection.insertOne({
+		_id, name: host, code: host, host, port: 8728, username: "u", password: "p",
+		isEnabled: true, supportedServices: ["hotspot", "pppoe"], status: "online"
+	});
+	return { id: String(_id), host, box: routers[host] };
+}
+
+const addUser = (router, table, name, sessions = 1) => {
+	router.box[table].push({ ".id": `*${name}`, name, disabled: "false" });
+	for (let i = 0; i < sessions; i++) router.box.active.push({ ".id": `*s${name}${i}`, user: name });
+};
+
+async function makeAccount(extra = {}) {
+	const _id = ids();
+	const wsnId = `WSN${String(_id).slice(-6)}`;
+	const owner = await makeUser("customer");
+	await mongoose.model("Account").collection.insertOne({
+		_id, userId: new mongoose.Types.ObjectId(owner.id), serviceType: "hotspot", wsnId, status: "active", approvalStatus: "approved", devices: [], ...extra
+	});
+	return { id: String(_id), wsnId };
+}
+
+async function makeSub(account, overrides = {}) {
+	const doc = await Sub.create({
+		accountId: account.id, userId: ids(), planId: ids(), status: "active", totalAmount: 1000,
+		startsAt: new Date(Date.now() - 86400000), expiresAt: new Date(Date.now() + 86400000 * 20),
+		planSnapshot: { name: "Plan", price: 1000, serviceType: "hotspot", durationValue: 30, durationUnit: "days", mikrotikProfile: "default" },
+		...overrides
+	});
+	return String(doc._id);
+}
+
+async function api(user, method, path, body) {
+	const res = await fetch(base + path, {
+		method, headers: { "content-type": "application/json", ...(user && { authorization: `Bearer ${user.token}` }) },
+		body: body && JSON.stringify(body)
+	});
+	return { status: res.status, body: await res.json().catch(() => null) };
+}
+const cancel = (user, id, extra = {}) => api(user, "PATCH", `/${id}/cancel`, { reason: "Created by mistake", ...extra });
+const waiting = () => queue.getJobs(["waiting", "delayed", "prioritized"]);
+const read = (id) => Sub.findById(id).lean();
+
+// Runs queued jobs through the real job runner, one attempt each.
+async function drain({ final = false } = {}) {
+	const errors = [];
+	for (const job of await waiting()) {
+		const data = job.data;
+		await job.remove();
+		await runJob({ data, attemptsMade: final ? 5 : 0, opts: { attempts: 6 } }, container).catch((e) => errors.push(e.message));
+	}
+	return errors;
+}
+
+const t = (name, fn) => test(name, { skip }, fn);
+
+// ---- authorization and input ----------------------------------------------
+t("only a superadmin holding subscription:cancel can cancel or retry", async () => {
+	const account = await makeAccount();
+	const id = await makeSub(account);
+	const staff = await makeUser("staff");
+	const grantedStaff = await makeUser("staff", ["subscription:cancel"]);
+	const limitedAdmin = await makeUser("superadmin", ["payment:read"]);
+
+	assert.equal((await cancel(null, id)).status, 401);
+	for (const user of [staff, grantedStaff, limitedAdmin, await makeUser("customer")]) {
+		assert.equal((await cancel(user, id)).status, 403);
+		assert.equal((await api(user, "POST", `/${id}/retry-disconnect`)).status, 403);
+	}
+	assert.equal((await read(id)).status, "active");
+	assert.equal((await cancel(await makeUser(), id)).status, 200);
+});
+
+t("a cancellation reason is required", async () => {
+	const admin = await makeUser();
+	const id = await makeSub(await makeAccount());
+	for (const body of [{}, { reason: "" }, { reason: "   " }]) {
+		assert.equal((await api(admin, "PATCH", `/${id}/cancel`, body)).status, 400);
+	}
+	assert.equal((await read(id)).status, "active");
+	assert.equal((await waiting()).length, 0);
+});
+
+t("force expire still works without a reason", async () => {
+	const id = await makeSub(await makeAccount());
+	assert.equal((await api(await makeUser("staff"), "PATCH", `/${id}/force-expire`, {})).status, 200);
+	assert.equal((await read(id)).status, "expired");
+});
+
+// ---- cancellation, history, money ------------------------------------------
+t("cancel is immediate, keeps history and audit, and leaves money alone", async () => {
+	const admin = await makeUser();
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId, 2);
+	const id = await makeSub(account, { autoRenewEnabled: true });
+	const paymentId = ids();
+	await Payment.collection.insertOne({ _id: paymentId, subscriptionId: id, accountId: account.id, status: "successful", amount: { total: 1000 }, idempotencyKey: "k1" });
+	const before = await Payment.findById(paymentId).lean();
+
+	const res = await cancel(admin, id);
+	assert.equal(res.status, 200);
+	assert.equal(res.body.data.status, "canceled");
+	assert.equal(res.body.data.disconnection.status, "pending", "queued is not reported as disconnected");
+
+	const sub = await read(id);
+	assert.ok(sub.expiresAt <= new Date());
+	assert.equal(sub.autoRenewEnabled, false);
+	const event = sub.events.at(-1);
+	assert.equal(event.type, "canceled");
+	assert.equal(event.metadata.reason, "Created by mistake");
+	assert.equal(event.metadata.actorId, admin.id);
+	assert.equal(event.metadata.previousStatus, "active");
+	assert.ok(event.metadata.previousExpiresAt);
+
+	assert.deepEqual(await drain(), []);
+	assert.equal((await read(id)).disconnection.status, "succeeded");
+	assert.equal(router.box.hotspot.length, 1, "router user preserved");
+	assert.equal(router.box.hotspot[0].disabled, "true");
+	assert.equal(router.box.active.length, 0, "all sessions dropped");
+
+	const logs = await Audit.find({ entityId: id }).sort({ createdAt: 1 }).lean();
+	assert.deepEqual(logs.map((l) => l.action), ["SUBSCRIPTION_CANCELED", "SUBSCRIPTION_DISCONNECT_SUCCEEDED"]);
+	assert.equal(String(logs[0].actorId), admin.id);
+	assert.equal(logs[0].oldValue.status, "active");
+	assert.equal(logs[0].newValue.reason, "Created by mistake");
+	assert.equal(logs[1].actorType, "system");
+
+	assert.deepEqual(await Payment.findById(paymentId).lean(), before);
+	assert.equal(await mongoose.connection.collection("wallettransactions").countDocuments(), 0);
+	assert.equal((await cancel(admin, id, { reason: "Trying again" })).status, 400, "cannot cancel twice");
+});
+
+t("the real BullMQ worker completes a disconnection", async () => {
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	const id = await makeSub(account);
+	await cancel(await makeUser(), id);
+
+	const worker = createWorker();
+	for (let i = 0; i < 100 && (await read(id)).disconnection.status === "pending"; i++) await sleep(50);
+	await worker.close();
+	assert.equal((await read(id)).disconnection.status, "succeeded");
+});
+
+t("expired: needs confirmation, then no network work", async () => {
+	const admin = await makeUser();
+	const expiresAt = new Date(Date.now() - 86400000);
+	const id = await makeSub(await makeAccount(), { status: "expired", expiresAt });
+
+	assert.equal((await cancel(admin, id)).status, 400);
+	assert.equal((await cancel(admin, id, { confirmMistake: true })).status, 200);
+	const sub = await read(id);
+	assert.equal(sub.status, "canceled");
+	assert.equal(sub.expiresAt.getTime(), expiresAt.getTime(), "expiry history preserved");
+	assert.equal(sub.disconnection.status, "not_required");
+	assert.equal((await waiting()).length, 0);
+	assert.equal(fakeClient.log.length, 0);
+});
+
+t("pending: cancelled without network work", async () => {
+	const id = await makeSub(await makeAccount(), { status: "pending", expiresAt: null, startsAt: null });
+	assert.equal((await cancel(await makeUser(), id)).status, 200);
+	assert.equal((await read(id)).disconnection.status, "not_required");
+});
+
+// ---- overlapping subscriptions ---------------------------------------------
+t("cancelling an older subscription never touches the active one's access", async () => {
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	const old = await makeSub(account, { status: "suspended" });
+	const current = await makeSub(account);
+
+	await cancel(await makeUser(), old);
+	assert.equal((await read(old)).disconnection.status, "not_required");
+	assert.equal((await waiting()).length, 0);
+	assert.equal((await read(current)).status, "active");
+	assert.equal(router.box.hotspot[0].disabled, "false");
+});
+
+t("a delayed job leaves a newer subscription connected", async () => {
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	const old = await makeSub(account);
+	await cancel(await makeUser(), old);
+	await makeSub(account);
+
+	await drain();
+	assert.equal((await read(old)).disconnection.status, "not_required");
+	assert.equal(router.box.hotspot[0].disabled, "false");
+	assert.equal(router.box.active.length, 1);
+});
+
+t("a purchase landing mid-disconnect gets its access restored", async () => {
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	const old = await makeSub(account);
+	await cancel(await makeUser(), old);
+
+	fakeClient.hook = async (host, command, params) => {
+		if (!params.includes("=disabled=yes")) return;
+		fakeClient.hook = null;
+		await makeSub(account);
+	};
+	await drain();
+	assert.equal((await read(old)).disconnection.status, "not_required");
+	await drain(); // the queued re-activation
+	assert.equal(router.box.hotspot[0].disabled, "false");
+});
+
+t("a late activation job cannot re-enable a canceled subscription", async () => {
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	const id = await makeSub(account);
+	// As the activation job would: loaded while still active.
+	const stale = await container.resolve("subscriptionRepository").findById(id);
+	await cancel(await makeUser(), id);
+	await drain();
+
+	const manager = container.resolve("mikrotikManager");
+	for (const action of ["provision", "resume"]) {
+		assert.equal((await manager[action](stale, { routerId: router.id })).skipped, "not_entitled");
+	}
+	assert.equal(router.box.hotspot[0].disabled, "true");
+});
+
+t("activation waits for a running disconnection, then wins", async () => {
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	const old = await makeSub(account);
+	await cancel(await makeUser(), old);
+
+	let activation;
+	const order = [];
+	fakeClient.hook = async (host, command, params) => {
+		const change = params.find((p) => p.startsWith("=disabled="));
+		if (change) order.push(change);
+		if (change !== "=disabled=yes" || activation) return;
+		const fresh = await container.resolve("subscriptionRepository").findById(await makeSub(account));
+		activation = container.resolve("mikrotikManager").provision(fresh, { routerId: router.id });
+		await sleep(400);
+		assert.deepEqual(order, ["=disabled=yes"], "activation must not run while the lock is held");
+	};
+	await drain();
+	await activation;
+	assert.equal(router.box.hotspot[0].disabled, "false");
+});
+
+// ---- the lock --------------------------------------------------------------
+t("the lock is exclusive, owner-checked, renewed and released on error", async () => {
+	const lock = container.resolve("accountProvisioningLock");
+	const { ttlMs, waitMs, pollMs } = lock;
+	try {
+		Object.assign(lock, { ttlMs: 150, waitMs: 100, pollMs: 10 });
+		await lock.withLock("a", async () => {
+			await sleep(400); // longer than the lease, so it must be renewed
+			await assert.rejects(lock.withLock("a", async () => {}), /still running/);
+		});
+		await assert.rejects(lock.withLock("a", async () => { throw new Error("boom"); }), /boom/);
+		assert.equal(await redis.get(lock.keyFor("a")), null);
+
+		await lock.withLock("a", async ({ assertHeld }) => {
+			await redis.set(lock.keyFor("a"), "someone-else");
+			await assert.rejects(assertHeld(), /Lost/);
+		});
+		assert.equal(await redis.get(lock.keyFor("a")), "someone-else", "another owner's lock is not released");
+	} finally {
+		Object.assign(lock, { ttlMs, waitMs, pollMs });
+	}
+});
+
+// ---- provisioning failures -------------------------------------------------
+t("unreachable router stays pending, then failed, and can be retried", async () => {
+	const admin = await makeUser();
+	const up = await makeRouter("up");
+	const down = await makeRouter("down");
+	const account = await makeAccount();
+	addUser(up, "hotspot", account.wsnId);
+	addUser(down, "hotspot", account.wsnId);
+	down.box.down = true;
+	const id = await makeSub(account);
+	await cancel(admin, id);
+	const staleJob = (await waiting())[0].data;
+
+	assert.equal((await drain()).length, 1, "throws so BullMQ retries");
+	let sub = await read(id);
+	assert.equal(sub.disconnection.status, "pending");
+	assert.equal(up.box.hotspot[0].disabled, "true", "reachable router is still handled");
+
+	await runJob({ data: staleJob, attemptsMade: 5, opts: { attempts: 6 } }, container).catch(() => {});
+	sub = await read(id);
+	assert.equal(sub.disconnection.status, "failed");
+	assert.deepEqual(sub.disconnection.routers.map((r) => r.outcome).sort(), ["disabled", "failed"]);
+
+	down.box.down = false;
+	assert.equal((await api(admin, "POST", `/${id}/retry-disconnect`)).status, 200);
+	assert.equal((await runJob({ data: staleJob, attemptsMade: 0, opts: {} }, container)).skipped, "superseded_request");
+	await drain();
+	assert.equal((await read(id)).disconnection.status, "succeeded");
+	assert.equal(down.box.hotspot[0].disabled, "true");
+	await redis.flushdb(); // clear the duplicate-request guard
+	assert.equal((await api(admin, "POST", `/${id}/retry-disconnect`)).status, 400);
+	assert.ok(await Audit.exists({ entityId: id, action: "SUBSCRIPTION_DISCONNECT_FAILED" }));
+	assert.ok(await Audit.exists({ entityId: id, action: "SUBSCRIPTION_DISCONNECT_RETRY_REQUESTED" }));
+});
+
+t("the real worker marks failure on its last attempt", async () => {
+	const router = await makeRouter("r1");
+	router.box.down = true;
+	const id = await makeSub(await makeAccount());
+	await cancel(await makeUser(), id);
+	const [job] = await waiting();
+	await job.remove();
+	await queue.add(job.name, job.data, { attempts: 2, backoff: { type: "fixed", delay: 100 } });
+
+	const worker = createWorker();
+	for (let i = 0; i < 100 && (await read(id)).disconnection.status !== "failed"; i++) await sleep(50);
+	await worker.close();
+	assert.equal((await read(id)).disconnection.status, "failed");
+});
+
+t("a router that does not actually disable the user is a failure", async () => {
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	router.box.ignoreDisable = true;
+	const id = await makeSub(account);
+	await cancel(await makeUser(), id);
+	await drain({ final: true });
+	assert.equal((await read(id)).disconnection.status, "failed");
+});
+
+t("no matching wsnId anywhere goes to manual review and changes nothing", async () => {
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", `${account.wsnId}X`);
+	const id = await makeSub(account);
+	await cancel(await makeUser(), id);
+	await drain();
+	assert.equal((await read(id)).disconnection.status, "manual_review");
+	assert.ok(fakeClient.log.every((c) => c.command.endsWith("/print")));
+	assert.equal(router.box.active.length, 1);
+});
+
+t("a queueing failure is visible and retryable", async () => {
+	const id = await makeSub(await makeAccount());
+	const add = queue.add;
+	queue.add = async () => { throw new Error("redis down"); };
+	try {
+		const res = await cancel(await makeUser(), id);
+		assert.equal(res.body.data.status, "canceled");
+		assert.equal(res.body.data.disconnection.status, "failed");
+	} finally {
+		queue.add = add;
+	}
+});
+
+t("PPPoE accounts have the PPP secret disabled, not removed", async () => {
+	const router = await makeRouter("r1");
+	const account = await makeAccount({ serviceType: "pppoe", accessMethod: "ppp", routerId: new mongoose.Types.ObjectId(router.id) });
+	router.box.ppp.push({ ".id": "*1", name: account.wsnId, disabled: "false" });
+	router.box.active.push({ ".id": "*a", user: account.wsnId });
+	const id = await makeSub(account);
+	await cancel(await makeUser(), id);
+	await drain();
+	assert.equal((await read(id)).disconnection.status, "succeeded");
+	assert.deepEqual(router.box.ppp, [{ ".id": "*1", name: account.wsnId, disabled: "true" }]);
+});
+
+// ---- stale writers ---------------------------------------------------------
+t("a stale copy cannot reopen a canceled subscription", async () => {
+	const repo = container.resolve("subscriptionRepository");
+	const id = await makeSub(await makeAccount());
+	const stale = await repo.findById(id);
+	await cancel(await makeUser(), id);
+
+	await assert.rejects(repo.update(id, stale), /canceled/);
+	await repo.update(id, { mikrotikStatus: "synced" });
+	const sub = await read(id);
+	assert.equal(sub.status, "canceled");
+	assert.equal(sub.disconnection.status, "pending", "stale writes leave disconnection status alone");
+});
+
+t("a payment applied during a cancellation creates a new subscription", async () => {
+	const repo = container.resolve("subscriptionRepository");
+	const account = await makeAccount();
+	const old = await makeSub(account);
+	const stale = await repo.findById(old);
+	await cancel(await makeUser(), old);
+
+	let reads = 0;
+	const { ProcessSuccessfulPayment } = await import("../src/modules/payment/usecases/system/process-successful-payment.usecase.js");
+	const proxy = Object.create(repo);
+	proxy.findCurrentByAccountId = async (accountId) => (reads++ === 0 ? stale : repo.findCurrentByAccountId(accountId));
+	const processor = new ProcessSuccessfulPayment({ subscriptionRepository: proxy });
+	processor._applyToSubscription = (subscription) => {
+		if (subscription.status === "pending") subscription.activate({ paymentId: ids() });
+	};
+
+	const plan = { toSnapshot: () => stale.planSnapshot };
+	const fresh = await processor._saveSubscription({ accountId: account.id, userId: String(ids()), planId: String(ids()), cycles: 1, totalAmount: 1000, id: String(ids()) }, plan)
+		.catch((error) => {
+			assert.equal(error.code, "SUBSCRIPTION_CANCELED");
+			return processor._saveSubscription({ accountId: account.id, userId: String(ids()), planId: String(ids()), cycles: 1, totalAmount: 1000, id: String(ids()) }, plan);
+		});
+	assert.notEqual(fresh.id, old);
+	assert.equal((await read(old)).status, "canceled");
+});

@@ -2,7 +2,8 @@
 import { BaseRepository } from "../../../infrastructure/repositories/base.repository.js";
 import SubscriptionModel from "../database/subscription.model.js";
 import { SubscriptionMapper } from "../mappers/subscription.mapper.js";
-import { SUBSCRIPTION_STATUSES } from "../domain/subscription.enum.js";
+import { SUBSCRIPTION_STATUSES, SUBSCRIPTION_ERROR_CODES } from "../domain/subscription.enum.js";
+import { ConflictError } from "../../../shared/errors/domain.errors.js";
 
 export class SubscriptionRepositoryMongo extends BaseRepository {
 	constructor() {
@@ -56,10 +57,46 @@ export class SubscriptionRepositoryMongo extends BaseRepository {
 		return this.mapOne(doc);
 	}
 
+	// Canceled is final: a writer holding an older copy cannot reopen the record.
 	async update(id, entityOrData) {
 		const persistence = SubscriptionMapper.toPersistence(entityOrData);
-		await this.model.findByIdAndUpdate(id, persistence, { new: true });
+		const reopens = persistence.status && persistence.status !== SUBSCRIPTION_STATUSES.CANCELED;
+		const filter = reopens ? { _id: id, status: { $ne: SUBSCRIPTION_STATUSES.CANCELED } } : { _id: id };
+		const updated = await this.model.findOneAndUpdate(filter, persistence, { new: true });
+
+		if (!updated && reopens && (await this.model.exists({ _id: id, status: SUBSCRIPTION_STATUSES.CANCELED }))) {
+			throw new ConflictError("This subscription has been canceled", SUBSCRIPTION_ERROR_CODES.SUBSCRIPTION_CANCELED);
+		}
 		return this.findById(id);
+	}
+
+	async cancelIfUnchanged(subscription, previous, disconnection) {
+		const doc = await this.model.findOneAndUpdate(
+			{ _id: subscription.id, status: previous.status, expiresAt: previous.expiresAt },
+			{ ...SubscriptionMapper.toPersistence(subscription), disconnection },
+			{ new: true, runValidators: true }
+		).lean();
+		return this.mapOne(doc);
+	}
+
+	// Ignored unless requestId is still the latest, so an old job cannot
+	// overwrite the result of a newer retry.
+	async recordDisconnection(id, requestId, { status, reason, routers, completedAt }) {
+		const set = { "disconnection.status": status, "disconnection.reason": reason, "disconnection.completedAt": completedAt };
+		if (routers) set["disconnection.routers"] = routers;
+		const doc = await this.model.findOneAndUpdate(
+			{ _id: id, "disconnection.requestId": requestId }, { $set: set }, { new: true, runValidators: true }
+		).lean();
+		return this.mapOne(doc);
+	}
+
+	async restartDisconnection(id, previousRequestId, disconnection) {
+		const doc = await this.model.findOneAndUpdate(
+			{ _id: id, status: SUBSCRIPTION_STATUSES.CANCELED, "disconnection.requestId": previousRequestId },
+			{ $set: { disconnection } },
+			{ new: true, runValidators: true }
+		).lean();
+		return this.mapOne(doc);
 	}
 
 	// add to subscription.repository.mongo.js

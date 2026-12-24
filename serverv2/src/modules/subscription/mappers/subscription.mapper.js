@@ -19,6 +19,9 @@ export class SubscriptionMapper {
 		data.userId = raw.userId?.toString();
 		data.planId = raw.planId?.toString();
 		data.autoRenewCardId = raw.autoRenewCardId?.toString() ?? null;
+		// Read only: written by the dedicated repository methods, so a stale
+		// whole-record update can never overwrite it.
+		data.disconnection = raw.disconnection ?? null;
 		data.createdAt = raw.createdAt;
 		data.updatedAt = raw.updatedAt;
 		return new Subscription(data);

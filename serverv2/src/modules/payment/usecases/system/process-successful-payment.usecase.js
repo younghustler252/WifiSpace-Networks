@@ -1,4 +1,4 @@
-import { SUBSCRIPTION_STATUSES } from "../../../subscription/domain/subscription.enum.js";
+import { SUBSCRIPTION_STATUSES, SUBSCRIPTION_ERROR_CODES } from "../../../subscription/domain/subscription.enum.js";
 import { PAYMENT_ACTIONS, PAYMENT_ERROR_CODES } from "../../domain/payment.enum.js";
 import { ConflictError } from "../../../../shared/errors/domain.errors.js";
 import { Subscription } from "../../../subscription/domain/subscription.entity.js";
@@ -53,20 +53,14 @@ export class ProcessSuccessfulPayment {
 		payment.paymentChannel = CHANNEL_MAP[gatewayData.channel] ?? payment.paymentChannel;
 
 		const plan = await this.planRepository.findByIdOrNull(payment.planId);
-		let subscription = await this.subscriptionRepository.findCurrentByAccountId(payment.accountId);
-
-		if (!subscription) {
-			const fresh = new Subscription({
-				accountId: payment.accountId, userId: payment.userId, planId: payment.planId,
-				status: SUBSCRIPTION_STATUSES.PENDING, cycles: payment.cycles, totalAmount: payment.totalAmount,
-				planSnapshot: plan.toSnapshot()
-			});
-
-			this._applyToSubscription(fresh, payment, plan);
-			subscription = await this.subscriptionRepository.create(fresh);
-		} else if (!(subscription.lastPaymentId && String(subscription.lastPaymentId) === String(payment.id))) {
-			this._applyToSubscription(subscription, payment, plan);
-			subscription = await this.subscriptionRepository.update(subscription.id, subscription);
+		let subscription;
+		try {
+			subscription = await this._saveSubscription(payment, plan);
+		} catch (error) {
+			// Canceled while this payment was being applied: apply it again, so the
+			// customer's money goes to a new subscription.
+			if (error.code !== SUBSCRIPTION_ERROR_CODES.SUBSCRIPTION_CANCELED) throw error;
+			subscription = await this._saveSubscription(payment, plan);
 		}
 
 		payment.attachSubscription(subscription.id);
@@ -91,6 +85,25 @@ export class ProcessSuccessfulPayment {
 
 		return { alreadyProcessed: false, payment, subscription, provisioning };
 	}
+	async _saveSubscription(payment, plan) {
+		let subscription = await this.subscriptionRepository.findCurrentByAccountId(payment.accountId);
+
+		if (!subscription) {
+			const fresh = new Subscription({
+				accountId: payment.accountId, userId: payment.userId, planId: payment.planId,
+				status: SUBSCRIPTION_STATUSES.PENDING, cycles: payment.cycles, totalAmount: payment.totalAmount,
+				planSnapshot: plan.toSnapshot()
+			});
+
+			this._applyToSubscription(fresh, payment, plan);
+			subscription = await this.subscriptionRepository.create(fresh);
+		} else if (!(subscription.lastPaymentId && String(subscription.lastPaymentId) === String(payment.id))) {
+			this._applyToSubscription(subscription, payment, plan);
+			subscription = await this.subscriptionRepository.update(subscription.id, subscription);
+		}
+		return subscription;
+	}
+
 	_applyToSubscription(subscription, payment, plan) {
 		const paymentInfo = { paymentId: payment.id, paymentAmount: payment.totalAmount, paymentDate: payment.processedAt };
 

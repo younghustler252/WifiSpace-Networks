@@ -1,7 +1,20 @@
 import mongoose from "mongoose";
 import { SERVICE_TYPE_LIST } from "../../../shared/constants/service-type.enum.js";
 import { DURATION_UNIT_LIST } from "../../plan/domain/plan.enum.js";
-import { SUBSCRIPTION_STATUS_LIST, SUBSCRIPTION_EVENT_LIST, RENEWAL_STRATEGY_LIST, MIKROTIK_SYNC_STATUS_LIST } from "../domain/subscription.enum.js";
+import { SUBSCRIPTION_STATUS_LIST, SUBSCRIPTION_EVENT_LIST, RENEWAL_STRATEGY_LIST, MIKROTIK_SYNC_STATUS_LIST, DISCONNECTION_STATUS_LIST } from "../domain/subscription.enum.js";
+
+// Whether the router access of a canceled subscription was actually removed.
+const disconnectionSchema = new mongoose.Schema(
+	{
+		status: { type: String, enum: DISCONNECTION_STATUS_LIST, required: true },
+		reason: { type: String, default: null },
+		requestId: { type: String, required: true },
+		routers: [{ _id: false, routerId: String, name: String, outcome: String, error: String }],
+		requestedAt: Date,
+		completedAt: Date
+	},
+	{ _id: false }
+);
 
 const subscriptionSchema = new mongoose.Schema(
 	{
@@ -62,6 +75,7 @@ const subscriptionSchema = new mongoose.Schema(
 
 		canceledAt: Date,
 		cancellationReason: String,
+		disconnection: { type: disconnectionSchema, default: null },
 
 		bonusDays: { type: Number, default: 0 },
 		manualAdjustmentDays: { type: Number, default: 0 },

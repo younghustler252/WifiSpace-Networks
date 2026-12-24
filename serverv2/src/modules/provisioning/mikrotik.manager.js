@@ -11,7 +11,9 @@ function cleanComment(value) {
 }
 
 export class MikrotikManager {
-	constructor({ accountRepository, routerRepository, hotspotService, pppoeService, routerProvisioningRepository, userRepository }) {
+	constructor({ accountRepository, routerRepository, hotspotService, pppoeService, routerProvisioningRepository, userRepository, subscriptionRepository, accountProvisioningLock }) {
+		this.subscriptionRepository = subscriptionRepository;
+		this.accountProvisioningLock = accountProvisioningLock;
 		this.userRepository = userRepository;
 		this.accountRepository = accountRepository;
 		this.routerRepository = routerRepository;
@@ -20,7 +22,42 @@ export class MikrotikManager {
 		this.routerProvisioningRepository = routerProvisioningRepository;
 	}
 
-	async provision(subscription, metadata = {}) {
+	// provision, resume, moveRouter and switchAccessMethod are the only ways a
+	// router user gets enabled. Each takes the account lock, and checks the
+	// subscription again after getting it.
+	provision(subscription, metadata = {}) {
+		return this._locked(subscription, () => this._provisionIfEntitled(subscription, metadata));
+	}
+
+	resume(subscription, metadata = {}) {
+		return this._locked(subscription, async () =>
+			(await this._isEntitled(subscription)) ? this._resume(subscription, metadata) : { success: true, skipped: "not_entitled" }
+		);
+	}
+
+	moveRouter(subscription, metadata = {}) {
+		return this._locked(subscription, () => this._moveRouter(subscription, metadata));
+	}
+
+	switchAccessMethod(subscription, metadata = {}) {
+		return this._locked(subscription, () => this._switchAccessMethod(subscription, metadata));
+	}
+
+	_locked(subscription, work) {
+		return this.accountProvisioningLock.withLock(subscription.accountId, work);
+	}
+
+	async _isEntitled(subscription) {
+		const current = await this.subscriptionRepository.findById(subscription.id);
+		return Boolean(current?.grantsAccess());
+	}
+
+	async _provisionIfEntitled(subscription, metadata) {
+		if (!(await this._isEntitled(subscription))) return { success: true, skipped: "not_entitled" };
+		return this._provision(subscription, metadata);
+	}
+
+	async _provision(subscription, metadata = {}) {
 		const context = await this.loadContext(subscription, metadata, { withPassword: true });
 		const { account } = context;
 		let { router } = context;
@@ -164,7 +201,7 @@ export class MikrotikManager {
 		return null;
 	}
 
-	async moveRouter(subscription, metadata = {}) {
+	async _moveRouter(subscription, metadata = {}) {
 		const fromRouterId = metadata.fromRouterId;
 		if (!fromRouterId) throw new Error("fromRouterId is required");
 
@@ -172,7 +209,7 @@ export class MikrotikManager {
 		if (!account) throw new Error("Account not found");
 
 		let result = { success: true };
-		if (metadata.provisionNew) result = await this.provision(subscription, metadata);
+		if (metadata.provisionNew) result = await this._provisionIfEntitled(subscription, metadata);
 
 		const current = await this.accountRepository.findById(subscription.accountId);
 		if (String(current.routerId) === String(fromRouterId)) return result;
@@ -200,7 +237,7 @@ export class MikrotikManager {
 		}
 	}
 
-	async switchAccessMethod(subscription, metadata = {}) {
+	async _switchAccessMethod(subscription, metadata = {}) {
 		const { account, router } = await this.loadContext(subscription, metadata);
 		const fromAccessMethod = metadata.fromAccessMethod;
 		if (!fromAccessMethod) throw new Error("fromAccessMethod is required");
@@ -218,7 +255,7 @@ export class MikrotikManager {
 
 		if (!metadata.provisionNew) return { success: true, removedOnly: true };
 
-		return this.provision(subscription, metadata);
+		return this._provisionIfEntitled(subscription, metadata);
 	}
 
 	async changePassword(subscription, password, metadata = {}) {
@@ -274,7 +311,7 @@ export class MikrotikManager {
 		return { account, router };
 	}
 
-	async resume(subscription, metadata = {}) {
+	async _resume(subscription, metadata = {}) {
 		const { account, router } = await this.loadContext(subscription, metadata, { withPassword: Boolean(metadata.ipAddress) });
 		const service = this.getService(account);
 

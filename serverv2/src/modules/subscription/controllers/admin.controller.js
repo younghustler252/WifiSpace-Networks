@@ -5,7 +5,7 @@ export class AdminController {
 	constructor({
 		adminCreateSubscription, getAllSubscriptions, getSubscriptionById,
 		adminSuspendSubscription, adminResumeSubscription, cancelSubscription, extendSubscription,
-		forceExpireSubscription, resyncSubscription, setAutoRenew
+		forceExpireSubscription, resyncSubscription, setAutoRenew, retryDisconnect
 	}) {
 		this.setAutoRenewUseCase = setAutoRenew;
 		this.adminCreateSubscriptionUseCase = adminCreateSubscription;
@@ -17,6 +17,7 @@ export class AdminController {
 		this.extendSubscriptionUseCase = extendSubscription;
 		this.forceExpireSubscriptionUseCase = forceExpireSubscription;
 		this.resyncSubscriptionUseCase = resyncSubscription;
+		this.retryDisconnectUseCase = retryDisconnect;
 	}
 
 	setAutoRenew = async (req, res) => {
@@ -68,6 +69,11 @@ export class AdminController {
 	cancelSubscription = async (req, res) => {
 		const subscription = await this.cancelSubscriptionUseCase.execute({ actorId: req.user.id, subscriptionId: req.params.id, ...req.body, ip: req.ip });
 		return successResponse({ res, data: subscription.toJSON(), message: "Subscription canceled successfully" });
+	};
+
+	retryDisconnect = async (req, res) => {
+		const subscription = await this.retryDisconnectUseCase.execute({ actorId: req.user.id, subscriptionId: req.params.id, ip: req.ip });
+		return successResponse({ res, data: subscription.toJSON(), message: "Disconnection queued" });
 	};
 
 	extendSubscription = async (req, res) => {

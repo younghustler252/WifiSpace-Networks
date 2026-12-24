@@ -12,6 +12,7 @@ import { AdminResumeSubscription } from "./usecases/admin/resume-subscription.us
 import { InitiatePlanChange } from "./usecases/user/initiate-plan-change.usecase.js";
 import { GetUpgradeOptions } from "./usecases/user/get-upgrade-options.usecase.js";
 import { CancelSubscription } from "./usecases/admin/cancel-subscription.usecase.js";
+import { RetryDisconnect } from "./usecases/admin/retry-disconnect.usecase.js";
 import { ExtendSubscription } from "./usecases/admin/extend-subscription.usecase.js";
 import { ResyncSubscription } from "./usecases/admin/resync-subscription.usecase.js";
 
@@ -41,6 +42,7 @@ export function registerSubscription(container) {
 		adminResumeSubscription: asClass(AdminResumeSubscription).scoped(),
 		cancelSubscription: asClass(CancelSubscription).scoped(),
 		extendSubscription: asClass(ExtendSubscription).scoped(),
+		retryDisconnect: asClass(RetryDisconnect).scoped(),
 		resyncSubscription: asClass(ResyncSubscription).scoped(),
 		forceExpireSubscription: asClass(ForceExpireSubscription).scoped(),
 

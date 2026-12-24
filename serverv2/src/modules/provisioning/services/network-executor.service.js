@@ -77,6 +77,8 @@ export class NetworkExecutor {
 	async _execute(subscription, action) {
 		try {
 			const result = await action();
+			// Nothing was enabled, so the router state must not be recorded as synced.
+			if (result?.skipped === "not_entitled") return { success: true, result };
 			subscription.markMikrotikSynced();
 			await this._persistSyncState(subscription);
 			return { success: true, result };

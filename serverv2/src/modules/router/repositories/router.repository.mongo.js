@@ -51,6 +51,12 @@ export class RouterRepositoryMongo extends BaseRepository {
 		return this._mapWithCredentials(doc);
 	}
 
+	// Every enabled router, online or not.
+	async findEnabled() {
+		const docs = await this.model.find({ isEnabled: { $ne: false } }).lean();
+		return this.mapArray(docs);
+	}
+
 	async findAvailableRouters() {
 		const docs = await this.model.find({ isEnabled: true, status: ROUTER_STATUSES.ONLINE }).sort({ priority: 1 }).lean();
 		return this.mapArray(docs);

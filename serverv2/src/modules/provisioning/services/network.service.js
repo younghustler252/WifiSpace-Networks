@@ -20,6 +20,16 @@ export class NetworkService {
 	syncPassword(subscription, metadata = {}) { return this._route("syncPassword", subscription, metadata); }
 	switchAccessMethod(subscription, metadata = {}) { return this._route("switchAccessMethod", subscription, metadata); }
 	moveRouter(subscription, metadata = {}) { return this._route("moveRouter", subscription, metadata); }
+	// One job per cancellation. The job itself decides which routers to check.
+	async cancelDisconnect(subscription, { requestId }) {
+		try {
+			await provisioningQueue.add("cancelDisconnect", { action: "cancelDisconnect", subscriptionId: subscription.id, requestId }, JOB_OPTIONS);
+			return { success: true };
+		} catch (error) {
+			return { success: false, error: error.message || "Could not queue disconnection" };
+		}
+	}
+
 	retryProvision(subscription, metadata = {}) { return this.activate(subscription, metadata); }
 
 	async _route(action, subscription, metadata) {

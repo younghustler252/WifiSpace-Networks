@@ -14,7 +14,7 @@ export class Subscription {
 		autoRenewMethod = "wallet", autoRenewCardId = null, autoRenewAttempts = 0, lastAutoRenewAttemptAt = null, lastAutoRenewError = null, autoRenewFailureNotifiedAt = null,
 		lastPaymentId = null, lastPaymentDate = null, lastPaymentAmount = null,
 		suspendedAt = null, totalSuspendedDuration = 0, suspensionReason = null,
-		canceledAt = null, cancellationReason = null,
+		canceledAt = null, cancellationReason = null, disconnection = null,
 		bonusDays = 0, manualAdjustmentDays = 0,
 		mikrotikStatus = MIKROTIK_SYNC_STATUSES.PENDING, mikrotikLastSyncAt = null, mikrotikError = null,
 		remindersSent = [], events = [],
@@ -37,7 +37,7 @@ export class Subscription {
 			autoRenewMethod, autoRenewCardId, autoRenewAttempts, lastAutoRenewAttemptAt, lastAutoRenewError, autoRenewFailureNotifiedAt,
 			lastPaymentId, lastPaymentDate, lastPaymentAmount,
 			suspendedAt, totalSuspendedDuration, suspensionReason,
-			canceledAt, cancellationReason, bonusDays, manualAdjustmentDays,
+			canceledAt, cancellationReason, disconnection, bonusDays, manualAdjustmentDays,
 			mikrotikStatus, mikrotikLastSyncAt, mikrotikError,
 			remindersSent, events, createdAt, updatedAt
 		});
@@ -340,11 +340,13 @@ export class Subscription {
 		this.currentPeriodEnd = this.expiresAt;
 	}
 
-	cancel(reason = null) {
+	cancel(reason = null, { actorId = null, previousStatus = this.status } = {}) {
 		const now = new Date();
 
 		this._recordEvent("canceled", {
 			reason,
+			actorId,
+			previousStatus,
 			previousExpiresAt: this.expiresAt
 		});
 
@@ -379,6 +381,13 @@ export class Subscription {
 		return this.status === SUBSCRIPTION_STATUSES.ACTIVE &&
 			this.expiresAt &&
 			new Date() < new Date(this.expiresAt);
+	}
+
+	// True while this subscription entitles the account to be online,
+	// including the grace period.
+	grantsAccess(now = new Date()) {
+		if (this.status !== SUBSCRIPTION_STATUSES.ACTIVE || !this.expiresAt) return false;
+		return new Date(this.graceEndsAt ?? this.expiresAt) > now || new Date(this.expiresAt) > now;
 	}
 
 	isInGracePeriod() {

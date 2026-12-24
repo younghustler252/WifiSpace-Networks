@@ -24,7 +24,11 @@ export const customerChangePlanSchema = z.object({
 	callbackUrl: z.string().url().optional()
 });
 export const suspendSubscriptionSchema = z.object({ reason: z.string().optional() });
-export const cancelSubscriptionSchema = z.object({ reason: z.string().optional() });
+export const cancelSubscriptionSchema = z.object({
+	reason: z.string({ error: "A cancellation reason is required" }).trim().min(3, "Give a reason of at least 3 characters").max(500),
+	confirmMistake: z.boolean().optional()
+});
+export const forceExpireSubscriptionSchema = z.object({ reason: z.string().optional() });
 export const extendSubscriptionSchema = z.object({
 	days: z.number().int().refine((d) => d !== 0, "Days must be non-zero"),
 	reason: z.string().optional()

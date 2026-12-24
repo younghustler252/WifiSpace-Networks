@@ -22,6 +22,8 @@ export class ProvisionSubscription {
 		const result = await handler.call(this.networkExecutor, subscription, metadata);
 		if (!result.success) throw new Error(result.error || "Provisioning failed");
 
+		if (result.result?.skipped === "not_entitled") return result;
+
 		if (action === "activate" && metadata.macAddress && metadata.routerId) {
 			await this.hotspotSessionRepository.upsertByMac(metadata.macAddress, {
 				macAddress: metadata.macAddress, routerId: metadata.routerId,
