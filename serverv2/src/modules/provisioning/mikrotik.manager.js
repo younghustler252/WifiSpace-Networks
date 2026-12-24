@@ -99,6 +99,8 @@ export class MikrotikManager {
 		if (metadata.accountStatusChange) return true;
 
 		const current = await this.subscriptionRepository.findById(subscription.id);
+		// An expiry disconnection for a subscription since extended or renewed.
+		if (metadata.dueToExpiry && current?.grantsAccess()) return true;
 		// Deliberate suspensions of a live subscription (data cap) still apply.
 		if (current?.grantsAccess()) return false;
 		const all = await this.subscriptionRepository.findByAccountId(subscription.accountId);

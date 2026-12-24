@@ -70,6 +70,17 @@ export class SubscriptionRepositoryMongo extends BaseRepository {
 		return this.findById(id);
 	}
 
+	// Writes only if nobody has changed the status or dates since they were
+	// read. Returns null otherwise.
+	async updateIfUnchanged(id, previous, entity) {
+		const doc = await this.model.findOneAndUpdate(
+			{ _id: id, status: previous.status, expiresAt: previous.expiresAt ?? null, graceEndsAt: previous.graceEndsAt ?? null },
+			SubscriptionMapper.toPersistence(entity),
+			{ new: true, runValidators: true }
+		).lean();
+		return this.mapOne(doc);
+	}
+
 	async cancelIfUnchanged(subscription, previous, disconnection) {
 		const doc = await this.model.findOneAndUpdate(
 			{ _id: subscription.id, status: previous.status, expiresAt: previous.expiresAt },

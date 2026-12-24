@@ -77,8 +77,8 @@ export class AdminController {
 	};
 
 	extendSubscription = async (req, res) => {
-		const subscription = await this.extendSubscriptionUseCase.execute({ actorId: req.user.id, subscriptionId: req.params.id, ...req.body, ip: req.ip });
-		return successResponse({ res, data: subscription.toJSON(), message: "Subscription extended successfully" });
+		const { subscription, provisioning } = await this.extendSubscriptionUseCase.execute({ actorId: req.user.id, subscriptionId: req.params.id, ...req.body, ip: req.ip });
+		return successResponse({ res, data: { ...subscription.toJSON(), provisioning }, message: "Subscription extended successfully" });
 	};
 
 	forceExpireSubscription = async (req, res) => {

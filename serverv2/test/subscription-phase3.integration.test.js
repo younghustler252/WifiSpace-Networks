@@ -1,0 +1,262 @@
+// Phase 3: admin create, extend and payment processing. Same setup as the cancellation tests.
+//   MONGO_TEST_URI=mongodb://127.0.0.1:27017/x REDIS_TEST_URL=redis://127.0.0.1:6379/15 npm test
+import test, { before, beforeEach, after } from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+
+const mongoUri = process.env.MONGO_TEST_URI;
+const redisUrl = process.env.REDIS_TEST_URL;
+const skip = mongoUri && redisUrl ? false : "MONGO_TEST_URI and REDIS_TEST_URL are required";
+
+let mongoose, container, asValue, server, base, queue, redis, createWorker, runJob, Sub, Audit, Payment;
+let routers = {};
+const ids = () => new mongoose.Types.ObjectId();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---- fake RouterOS --------------------------------------------------------
+let routerGuard;
+const fakeClient = {
+	log: [],
+	hook: null,
+	async execute(router, command, params = []) {
+		const box = routers[router.host];
+		if (!box || box.down) throw new Error("Router unreachable");
+		const guard = routerGuard(command, params); // as the real client does
+		if (guard) await guard();
+		this.log.push({ host: router.host, command, params });
+		if (this.hook) await this.hook(router.host, command, params);
+
+		const arg = (key) => params.find((p) => p.startsWith(`=${key}=`) || p.startsWith(`?${key}=`))?.slice(key.length + 2);
+		const table = command.startsWith("/ppp/secret") || command.startsWith("/ip/hotspot/user") ? (command.startsWith("/ppp") ? box.ppp : box.hotspot) : null;
+
+		if (command.endsWith("/user/print") || command === "/ppp/secret/print") {
+			return table.filter((u) => !arg("name") || u.name === arg("name")).map((u) => ({ ...u }));
+		}
+		if (command.endsWith("/user/set") || command === "/ppp/secret/set") {
+			const user = table.find((u) => u[".id"] === arg(".id"));
+			if (arg("disabled") && !box.ignoreDisable) user.disabled = arg("disabled") === "yes" ? "true" : "false";
+			return [];
+		}
+		if (command.endsWith("/user/add") || command === "/ppp/secret/add") {
+			table.push({ ".id": `*${table.length + 1}`, name: arg("name"), disabled: "false" });
+			return [];
+		}
+		if (command.endsWith("/active/print")) {
+			const name = arg("user") ?? arg("name");
+			return box.active.filter((s) => !name || s.user === name).map((s) => ({ ...s }));
+		}
+		if (command.endsWith("/active/remove")) {
+			box.active = box.active.filter((s) => s[".id"] !== arg(".id"));
+			return [];
+		}
+		if (command.endsWith("/remove")) throw new Error(`Unexpected removal: ${command}`);
+		return [];
+	}
+};
+
+before(async () => {
+	if (skip) return;
+	Object.assign(process.env, {
+		NODE_ENV: "test", REDIS_URL: redisUrl,
+		JWT_SECRET: "test-secret", JWT_REFRESH_SECRET: "test-refresh", JWT_ACCESS_EXPIRES_IN: "1h",
+		CREDENTIAL_ENCRYPTION_KEY: randomBytes(32).toString("hex"),
+		PAYSTACK_SECRET_KEY: "sk_test_x", BREVO_API_KEY: "x", BREVO_SENDER_EMAIL: "a@b.co", BREVO_SENDER_NAME: "x",
+		CLOUDINARY_CLOUD_NAME: "x", CLOUDINARY_API_KEY: "x", CLOUDINARY_API_SECRET: "x"
+	});
+	({ default: mongoose } = await import("mongoose"));
+	({ asValue } = await import("awilix"));
+	({ routerGuard } = await import("../src/infrastructure/networking/mikrotik/lock-context.js"));
+	await mongoose.connect(mongoUri, { dbName: `ws_phase3_${process.pid}_${Date.now()}` });
+
+	({ container } = await import("../src/container/index.js"));
+	container.register({ mikrotikClient: asValue(fakeClient) });
+	const { default: app } = await import("../src/app.js");
+	({ provisioningQueue: queue } = await import("../src/infrastructure/jobs/queues/provisioning.queue.js"));
+	({ connection: redis } = await import("../src/infrastructure/jobs/connection.js"));
+	({ createProvisioningWorker: createWorker, runProvisioningJob: runJob } = await import("../src/infrastructure/jobs/workers/provision.worker.js"));
+	({ default: Sub } = await import("../src/modules/subscription/database/subscription.model.js"));
+	({ default: Audit } = await import("../src/modules/audit/database/audit.model.js"));
+	({ default: Payment } = await import("../src/modules/payment/database/payment.model.js"));
+	await Sub.init();
+
+	server = app.listen(0);
+	base = `http://127.0.0.1:${server.address().port}/api/subscriptions/admin`;
+});
+
+beforeEach(async () => {
+	if (skip) return;
+	for (const c of Object.values(mongoose.connection.collections)) await c.deleteMany({});
+	await redis.flushdb();
+	fakeClient.log = [];
+	fakeClient.hook = null;
+	routers = {};
+});
+
+after(async () => {
+	if (!skip) {
+		await mongoose.connection.dropDatabase();
+		await mongoose.disconnect();
+		server.close();
+	}
+	setTimeout(() => process.exit(process.exitCode ?? 0), 100);
+});
+
+// ---- fixtures -------------------------------------------------------------
+async function makeUser(role = "superadmin", permissions) {
+	const _id = ids();
+	await mongoose.model("User").collection.insertOne({
+		_id, role, permissions: permissions ?? [], status: "active", isVerified: true,
+		firstName: "T", lastName: "U", email: `${_id}@example.test`
+	});
+	return { id: String(_id), token: container.resolve("tokenService").generateAccessToken({ sub: String(_id), id: String(_id), role }) };
+}
+
+async function makeRouter(host) {
+	const _id = ids();
+	routers[host] = { hotspot: [], ppp: [], active: [], down: false };
+	await mongoose.model("Router").collection.insertOne({
+		_id, name: host, code: host, host, port: 8728, username: "u", password: "p",
+		isEnabled: true, supportedServices: ["hotspot", "pppoe"], status: "online"
+	});
+	return { id: String(_id), host, box: routers[host] };
+}
+
+// A provisioning record is what links a router to an account.
+const link = (account, ...linked) => mongoose.connection.collection("routerprovisionings").insertMany(
+	linked.map((r) => ({ accountId: new mongoose.Types.ObjectId(account.id), routerId: new mongoose.Types.ObjectId(r.id), status: "synced" }))
+);
+
+const addUser = (router, table, name, sessions = 1) => {
+	router.box[table].push({ ".id": `*${name}`, name, disabled: "false" });
+	for (let i = 0; i < sessions; i++) router.box.active.push({ ".id": `*s${name}${i}`, user: name });
+};
+
+async function makeAccount(extra = {}) {
+	const _id = ids();
+	const wsnId = `WSN${String(_id).slice(-6)}`;
+	const owner = await makeUser("customer");
+	await mongoose.model("Account").collection.insertOne({
+		_id, userId: new mongoose.Types.ObjectId(owner.id), serviceType: "hotspot", wsnId, status: "active", approvalStatus: "approved", devices: [], ...extra
+	});
+	return { id: String(_id), wsnId };
+}
+
+async function makeSub(account, overrides = {}) {
+	const doc = await Sub.create({
+		accountId: account.id, userId: ids(), planId: ids(), status: "active", totalAmount: 1000,
+		startsAt: new Date(Date.now() - 86400000), expiresAt: new Date(Date.now() + 86400000 * 20),
+		planSnapshot: { name: "Plan", price: 1000, serviceType: "hotspot", durationValue: 30, durationUnit: "days", mikrotikProfile: "default" },
+		...overrides
+	});
+	return String(doc._id);
+}
+
+async function api(user, method, path, body) {
+	const res = await fetch(base + path, {
+		method, headers: { "content-type": "application/json", ...(user && { authorization: `Bearer ${user.token}` }) },
+		body: body && JSON.stringify(body)
+	});
+	return { status: res.status, body: await res.json().catch(() => null) };
+}
+const cancel = (user, id, extra = {}) => api(user, "PATCH", `/${id}/cancel`, { reason: "Created by mistake", ...extra });
+const waiting = () => queue.getJobs(["waiting", "delayed", "prioritized"]);
+const read = (id) => Sub.findById(id).lean();
+
+// Runs queued jobs through the real job runner, one attempt each.
+async function drain({ final = false } = {}) {
+	const errors = [];
+	for (const job of await waiting()) {
+		const data = job.data;
+		await job.remove();
+		await runJob({ data, attemptsMade: final ? 5 : 0, opts: { attempts: 6 } }, container).catch((e) => errors.push(e.message));
+	}
+	return errors;
+}
+
+const t = (name, fn) => test(name, { skip }, fn);
+
+const DAY = 86400000;
+const inDays = (date) => Math.round((new Date(date) - Date.now()) / DAY);
+const withGrace = { name: "Plan", price: 1000, serviceType: "hotspot", durationValue: 30, durationUnit: "days", gracePeriodDays: 2 };
+const extend = (admin, id, days) => api(admin, "PATCH", `/${id}/extend`, { days, reason: "test" });
+async function makePlan() {
+	const _id = ids();
+	await mongoose.model("Plan").collection.insertOne({ _id, name: "Daily", serviceType: "hotspot", price: 1000, durationValue: 30, durationUnit: "days", isActive: true, mikrotikProfile: "default", gracePeriodDays: 2 });
+	return String(_id);
+}
+
+// ---- admin create ----------------------------------------------------------
+t("admin create returns the subscription and its provisioning state", async () => {
+	const account = await makeAccount();
+	const res = await api(await makeUser(), "POST", "", { accountId: account.id, planId: await makePlan(), activateImmediately: true });
+	assert.equal(res.status, 201);
+	assert.equal(res.body.data.status, "active");
+	assert.ok(res.body.data.id);
+	assert.equal(res.body.data.provisioning.status, "awaiting_device");
+});
+
+// ---- extend ----------------------------------------------------------------
+t("extending moves the grace date, so the expiry job keeps the added days", async () => {
+	const id = await makeSub(await makeAccount(), { planSnapshot: withGrace, expiresAt: new Date(Date.now() + DAY), graceEndsAt: new Date(Date.now() + 3 * DAY) });
+	assert.equal((await extend(await makeUser(), id, 10)).status, 200);
+	const sub = await read(id);
+	assert.equal(inDays(sub.expiresAt), 11);
+	assert.equal(inDays(sub.graceEndsAt), 13);
+	const due = await container.resolve("subscriptionRepository").findDueForExpiry(new Date(Date.now() + 4 * DAY));
+	assert.equal(due.length, 0);
+});
+
+t("a suspended subscription keeps its time; pending and canceled are refused", async () => {
+	const admin = await makeUser();
+	const suspended = await makeSub(await makeAccount(), { status: "suspended" });
+	assert.equal((await extend(admin, suspended, 5)).status, 200);
+	assert.equal(inDays((await read(suspended)).expiresAt), 25);
+	for (const status of ["pending", "canceled"]) {
+		const id = await makeSub(await makeAccount(), { status, expiresAt: null });
+		assert.equal((await extend(admin, id, 5)).status, 400);
+		assert.equal((await read(id)).expiresAt, null);
+	}
+});
+
+t("reactivating reconnects, and a delayed expiry disconnection is ignored", async () => {
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	await link(account, router);
+	router.box.hotspot[0].disabled = "true";
+	const id = await makeSub(account, { status: "expired", expiresAt: new Date(Date.now() - DAY) });
+
+	const res = await extend(await makeUser(), id, 7);
+	assert.equal(res.body.data.status, "active");
+	await drain();
+	assert.equal(router.box.hotspot[0].disabled, "false");
+
+	const sub = await container.resolve("subscriptionRepository").findById(id);
+	const result = await container.resolve("mikrotikManager").suspend(sub, { routerId: router.id, dueToExpiry: true });
+	assert.equal(result.skipped, "superseded");
+});
+
+t("cannot reactivate beside another current subscription", async () => {
+	const account = await makeAccount();
+	const old = await makeSub(account, { status: "expired", expiresAt: new Date(Date.now() - DAY) });
+	await makeSub(account);
+	assert.equal((await extend(await makeUser(), old, 7)).status, 409);
+	assert.equal((await read(old)).status, "expired");
+});
+
+t("the expiry job cannot overwrite a newer extension", async () => {
+	const id = await makeSub(await makeAccount(), { expiresAt: new Date(Date.now() - DAY) });
+	const repo = container.resolve("subscriptionRepository");
+	const stale = await repo.findDueForExpiry();
+	await extend(await makeUser(), id, 10);
+	const due = repo.findDueForExpiry;
+	repo.findDueForExpiry = async () => stale;
+	try {
+		assert.equal((await container.createScope().resolve("expireSubscriptions").execute()).expiredCount, 0);
+	} finally {
+		repo.findDueForExpiry = due;
+	}
+	const sub = await read(id);
+	assert.equal(sub.status, "active");
+	assert.equal(inDays(sub.expiresAt), 10);
+});

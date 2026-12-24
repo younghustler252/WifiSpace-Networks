@@ -51,11 +51,12 @@ function ExtendDialog({ subscription, onClose }: DialogProps) {
 
 	const parsed = Number(days);
 	const valid = days.trim() !== "" && Number.isInteger(parsed) && parsed !== 0;
-	const active = getSubscriptionPhase(subscription) === "active";
+	// Mirrors Subscription.extend() on the server.
+	const expiry = subscription.expiresAt ? new Date(subscription.expiresAt).getTime() : null;
+	const fromExpiry =
+		parsed < 0 || subscription.status === "suspended" || (subscription.status === "active" && expiry !== null && expiry > Date.now());
 	const preview =
-		valid && active && subscription.expiresAt
-			? new Date(new Date(subscription.expiresAt).getTime() + parsed * DAY_MS).toISOString()
-			: null;
+		valid ? new Date((fromExpiry && expiry !== null ? expiry : Date.now()) + parsed * DAY_MS).toISOString() : null;
 
 	return (
 		<ConfirmDialog
@@ -76,7 +77,7 @@ function ExtendDialog({ subscription, onClose }: DialogProps) {
 					idempotencyKey,
 				});
 				if (!res.success) return settleFailure(res);
-				toast.success(`${parsed > 0 ? "Added" : "Removed"} ${Math.abs(parsed)} day${Math.abs(parsed) === 1 ? "" : "s"}`);
+				toastWithProvisioning(`${parsed > 0 ? "Added" : "Removed"} ${Math.abs(parsed)} day${Math.abs(parsed) === 1 ? "" : "s"}`, res.data);
 			}}
 		>
 			<div className="space-y-4">

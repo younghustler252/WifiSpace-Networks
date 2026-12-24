@@ -13,10 +13,12 @@ export class ExpireSubscriptions {
 
 		for (const subscription of dueSubscriptions) {
 			try {
+				const previous = { status: subscription.status, expiresAt: subscription.expiresAt, graceEndsAt: subscription.graceEndsAt };
 				subscription.expire();
-				await this.subscriptionRepository.update(subscription.id, subscription);
+				// Extended or renewed since it was listed: leave it alone.
+				if (!(await this.subscriptionRepository.updateIfUnchanged(subscription.id, previous, subscription))) continue;
 
-				await this.networkService.suspend(subscription).catch((err) =>
+				await this.networkService.suspend(subscription, { dueToExpiry: true }).catch((err) =>
 					console.error(`[ExpireSubscriptions] Network suspend failed for ${subscription.id}:`, err.message)
 				);
 

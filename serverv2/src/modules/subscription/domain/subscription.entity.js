@@ -1,4 +1,4 @@
-import { SUBSCRIPTION_STATUSES, SUBSCRIPTION_STATUS_LIST, RENEWAL_STRATEGIES, MIKROTIK_SYNC_STATUSES } from "./subscription.enum.js";
+import { SUBSCRIPTION_STATUSES, SUBSCRIPTION_STATUS_LIST, RENEWAL_STRATEGIES, MIKROTIK_SYNC_STATUSES, SUBSCRIPTION_ERROR_CODES } from "./subscription.enum.js";
 import { ValidationError } from "../../../shared/errors/domain.errors.js";
 
 export class Subscription {
@@ -259,6 +259,10 @@ export class Subscription {
 		this._recordEvent(type, metadata);
 	}
 	extend(days, reason = null) {
+		if ([SUBSCRIPTION_STATUSES.PENDING, SUBSCRIPTION_STATUSES.CANCELED].includes(this.status)) {
+			throw new ValidationError(`A ${this.status} subscription cannot be extended`, SUBSCRIPTION_ERROR_CODES.INVALID_EXTENSION_DAYS);
+		}
+
 		const now = new Date();
 		const previousExpiresAt = this.expiresAt;
 
@@ -267,8 +271,9 @@ export class Subscription {
 			this.expiresAt &&
 			new Date(this.expiresAt) > now;
 
+		// A suspended subscription keeps the time it already had.
 		const anchor =
-			days < 0 || stillRunning
+			days < 0 || stillRunning || this.status === SUBSCRIPTION_STATUSES.SUSPENDED
 				? new Date(this.expiresAt ?? now)
 				: now;
 
