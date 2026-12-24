@@ -260,3 +260,86 @@ t("the expiry job cannot overwrite a newer extension", async () => {
 	assert.equal(sub.status, "active");
 	assert.equal(inDays(sub.expiresAt), 10);
 });
+
+// ---- payment processing ----------------------------------------------------
+const paymentsRepo = () => container.resolve("paymentRepository");
+const processor = () => container.createScope().resolve("processSuccessfulPayment");
+const stored = (id) => Payment.collection.findOne({ _id: new mongoose.Types.ObjectId(id) });
+
+async function makePayment(account, planId, actionType = "renewal", extra = {}) {
+	const _id = ids();
+	const owner = await mongoose.model("Account").collection.findOne({ _id: new mongoose.Types.ObjectId(account.id) });
+	await Payment.collection.insertOne({
+		_id, userId: owner.userId, accountId: owner._id, planId: new mongoose.Types.ObjectId(planId), actionType,
+		amount: { total: 1000, base: 1000, discount: 0 }, cycles: 1, currency: "NGN", gateway: "cash", paymentChannel: "cash",
+		gatewayReference: `T-${_id}`, idempotencyKey: String(_id), status: "pending", businessProcessed: false, metadata: {}, ...extra
+	});
+	return String(_id);
+}
+const process_ = async (id) => processor().execute({ payment: await paymentsRepo().findById(id) });
+async function renewable(days = 10) {
+	const account = await makeAccount();
+	const sub = await makeSub(account, { expiresAt: new Date(Date.now() + days * DAY) });
+	return { account, sub, planId: await makePlan() };
+}
+
+t("one payment processed concurrently is applied once", async () => {
+	const { account, sub, planId } = await renewable();
+	const id = await makePayment(account, planId);
+	const payment = await paymentsRepo().findById(id);
+	const results = await Promise.all([1, 2, 3].map(async () => processor().execute({ payment: await paymentsRepo().findById(id) })));
+	assert.equal(results.filter((r) => !r.alreadyProcessed && !r.inFlight).length, 1);
+	assert.equal(inDays((await read(sub)).expiresAt), 40);
+	assert.equal((await stored(id)).processingLockToken, null);
+	assert.ok(payment);
+});
+
+t("different payments and an extension on one account all count", async () => {
+	const { account, sub, planId } = await renewable();
+	const [a, b] = [await makePayment(account, planId), await makePayment(account, planId)];
+	const admin = await makeUser();
+	const [, , res] = await Promise.all([process_(a), process_(b), extend(admin, sub, 5)]);
+	assert.equal(res.status, 200);
+	assert.equal(inDays((await read(sub)).expiresAt), 75);
+	assert.equal((await read(sub)).appliedPaymentIds.length, 2);
+});
+
+t("a retry after a crash does not add the time twice, even after a later payment", async () => {
+	const { account, sub, planId } = await renewable();
+	const [a, b] = [await makePayment(account, planId), await makePayment(account, planId)];
+	const repo = paymentsRepo();
+	const complete = repo.completeProcessing;
+	repo.completeProcessing = async () => { throw new Error("crash"); };
+	await assert.rejects(process_(a), (e) => e.subscriptionApplied === true);
+	repo.completeProcessing = complete;
+	await process_(b);
+	await process_(a);
+	assert.equal(inDays((await read(sub)).expiresAt), 70);
+	assert.equal((await stored(a)).businessProcessed, true);
+});
+
+t("only the owner can renew, release or complete; takeover needs an expired lease", async () => {
+	const { account, planId } = await renewable();
+	const id = await makePayment(account, planId);
+	const repo = paymentsRepo();
+	const first = await repo.claimForProcessing(id);
+	assert.equal(await repo.claimForProcessing(id), null);
+	assert.equal((await process_(id)).inFlight, true);
+	await repo.releaseProcessingLock(id, "not-the-owner");
+	assert.equal((await stored(id)).processingLockToken, first.lockToken);
+
+	await repo.expirePayments([new mongoose.Types.ObjectId(id)]);
+	assert.equal((await stored(id)).status, "pending", "a locked payment is not expired");
+	const failed = await repo.findById(id);
+	failed.markFailed("stale");
+	await assert.rejects(repo.update(id, failed), /being processed/);
+
+	await Payment.collection.updateOne({ _id: new mongoose.Types.ObjectId(id) }, { $set: { processingLockedAt: new Date(Date.now() - 180000) } });
+	const second = await repo.claimForProcessing(id);
+	assert.ok(second);
+	assert.equal(await repo.renewProcessingLock(id, first.lockToken), false);
+	assert.equal(await repo.completeProcessing(id, first.lockToken, second), null);
+	await repo.releaseProcessingLock(id, second.lockToken);
+	await repo.expirePayments([new mongoose.Types.ObjectId(id)]);
+	assert.equal((await stored(id)).status, "expired");
+});

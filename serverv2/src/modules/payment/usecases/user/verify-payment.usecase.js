@@ -23,6 +23,7 @@ export class VerifyPayment {
 
 		if (result.status === "successful") {
 			const processed = await this.processSuccessfulPayment.execute({ payment, gatewayData: { channel: result.raw?.channel, authorization: result.raw?.authorization, customerEmail: result.raw?.customer?.email } });
+			if (processed.inFlight) return { status: "pending", payment: processed.payment };
 			return { status: "successful", payment: processed.payment, subscription: processed.subscription };
 		}
 

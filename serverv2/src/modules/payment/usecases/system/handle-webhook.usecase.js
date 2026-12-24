@@ -1,4 +1,4 @@
-import { ValidationError, NotFoundError } from "../../../../shared/errors/domain.errors.js";
+import { ValidationError, NotFoundError, ConflictError } from "../../../../shared/errors/domain.errors.js";
 import { PAYMENT_ERROR_CODES } from "../../domain/payment.enum.js";
 
 export class HandleWebhook {
@@ -48,6 +48,8 @@ export class HandleWebhook {
 			const result = await this.processSuccessfulPayment.execute({
 				payment, gatewayData: { channel: event.channel, authorization: event.authorization, customerEmail: event.customerEmail }
 			});
+			// A non-2xx makes the gateway send it again, in case the holder fails.
+			if (result.inFlight) throw new ConflictError("This payment is still being processed. Check it again shortly.", "PAYMENT_IN_PROGRESS");
 			return { handled: true, ...result };
 		}
 

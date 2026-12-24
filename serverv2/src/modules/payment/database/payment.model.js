@@ -104,6 +104,10 @@ const PaymentSchema = new mongoose.Schema(
 			index: true
 		},
 
+		// Held while one worker applies the payment. Only the token holder may
+		// renew, release or complete.
+		processingLockedAt: { type: Date, default: null },
+		processingLockToken: { type: String, default: null },
 		businessProcessed: {
 			type: Boolean,
 			default: false

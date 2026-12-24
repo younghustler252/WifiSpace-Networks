@@ -72,12 +72,29 @@ export class SubscriptionRepositoryMongo extends BaseRepository {
 
 	// Writes only if nobody has changed the status or dates since they were
 	// read. Returns null otherwise.
-	async updateIfUnchanged(id, previous, entity) {
+	async updateIfUnchanged(id, previous, entity, { appliedPaymentId = null } = {}) {
+		const filter = { _id: id, status: previous.status, expiresAt: previous.expiresAt ?? null, graceEndsAt: previous.graceEndsAt ?? null };
+		const changes = SubscriptionMapper.toPersistence(entity);
+		if (appliedPaymentId) {
+			filter.appliedPaymentIds = { $ne: appliedPaymentId };
+			changes.$addToSet = { appliedPaymentIds: appliedPaymentId };
+		}
 		const doc = await this.model.findOneAndUpdate(
-			{ _id: id, status: previous.status, expiresAt: previous.expiresAt ?? null, graceEndsAt: previous.graceEndsAt ?? null },
-			SubscriptionMapper.toPersistence(entity),
+			filter,
+			changes,
 			{ new: true, runValidators: true }
 		).lean();
+		return this.mapOne(doc);
+	}
+
+	async createWithPayment(entity, paymentId) {
+		const doc = await this.model.create({ ...SubscriptionMapper.toPersistence(entity), appliedPaymentIds: [paymentId] });
+		return this.findById(doc._id.toString());
+	}
+
+	// lastPaymentId covers payments applied before the list existed.
+	async findByAppliedPayment(paymentId) {
+		const doc = await this.model.findOne({ $or: [{ appliedPaymentIds: paymentId }, { lastPaymentId: paymentId }] }).lean();
 		return this.mapOne(doc);
 	}
 

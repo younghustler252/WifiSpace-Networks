@@ -76,6 +76,8 @@ const subscriptionSchema = new mongoose.Schema(
 
 		canceledAt: Date,
 		cancellationReason: String,
+		// Payments already counted into the validity. Written together with it.
+		appliedPaymentIds: { type: [String], default: [], index: true },
 		disconnection: { type: disconnectionSchema, default: null },
 
 		bonusDays: { type: Number, default: 0 },

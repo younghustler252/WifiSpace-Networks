@@ -210,7 +210,7 @@ test("a webhook for a duplicate is ignored and leaves the record unchanged, a no
 	assert.deepEqual(processed, [normal.id]);
 });
 
-test("known issue: parallel processing claims should be exclusive", { skip, todo: "processingLockedAt is not in the payment schema, so the lock may not persist" }, async () => {
+test("parallel processing claims are exclusive", { skip }, async () => {
 	const payment = await seed({ status: PAYMENT_STATUSES.PENDING });
 	const claims = await Promise.all([repo.claimForProcessing(payment.id), repo.claimForProcessing(payment.id)]);
 	assert.equal(claims.filter(Boolean).length, 1);

@@ -97,6 +97,7 @@ export interface PaySavedCardResult {
 	payment: { id: string; status: string; gatewayReference: string };
 	card: { id: string; last4: string; brand: string };
 	provisioning: unknown;
+	inFlight?: boolean;
 }
 
 export interface RecordPaymentBody {
