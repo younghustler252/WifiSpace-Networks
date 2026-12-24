@@ -1,32 +1,26 @@
-import { NotFoundError } from "../../../../shared/errors/domain.errors.js";
-import { ACCOUNT_ERROR_CODES } from "../../domain/account.enum.js";
+import { changeStatusUnderLock, disconnectAccount } from "./account-network.js";
 
 export class PauseAccount {
-	constructor({ accountRepository, networkService, auditService }) {
+	constructor({ accountRepository, subscriptionRepository, networkService, auditService, accountProvisioningLock }) {
 		this.accountRepository = accountRepository;
+		this.subscriptionRepository = subscriptionRepository;
 		this.networkService = networkService;
 		this.auditService = auditService;
+		this.accountProvisioningLock = accountProvisioningLock;
 	}
 
 	async execute({ actorId, accountId, reason = null, ip = null }) {
-		const account = await this.accountRepository.findById(accountId);
-		if (!account) throw new NotFoundError("Account not found", ACCOUNT_ERROR_CODES.ACCOUNT_NOT_FOUND);
+		const { account, previousStatus, updated } = await changeStatusUnderLock({
+			accountProvisioningLock: this.accountProvisioningLock, accountRepository: this.accountRepository,
+			accountId, change: (current) => current.pause()
+		});
 
-		const previousStatus = account.status;
-		account.pause();
+		const network = await disconnectAccount(this, account.id);
 
-		const updated = await this.accountRepository.update(account.id, { status: account.status });
-
-		await this.networkService?.deactivate({ accountId: account.id }).catch((err) =>
-			console.error("[PauseAccount] Network deactivation failed:", err.message)
-		);
-
-		if (this.auditService) {
-			await this.auditService.log({
-				actorId, action: "ACCOUNT_PAUSED", entity: "Account", entityId: account.id,
-				oldValue: { status: previousStatus }, newValue: { status: account.status, reason }, ip
-			});
-		}
+		await this.auditService?.log({
+			actorId, action: "ACCOUNT_PAUSED", entity: "Account", entityId: account.id,
+			oldValue: { status: previousStatus }, newValue: { status: account.status, reason, networkQueued: Boolean(network.queued) }, ip
+		});
 
 		return updated;
 	}

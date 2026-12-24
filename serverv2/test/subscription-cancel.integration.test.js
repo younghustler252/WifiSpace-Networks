@@ -14,12 +14,15 @@ const ids = () => new mongoose.Types.ObjectId();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- fake RouterOS --------------------------------------------------------
+let routerGuard;
 const fakeClient = {
 	log: [],
 	hook: null,
 	async execute(router, command, params = []) {
 		const box = routers[router.host];
 		if (!box || box.down) throw new Error("Router unreachable");
+		const guard = routerGuard(command, params); // as the real client does
+		if (guard) await guard();
 		this.log.push({ host: router.host, command, params });
 		if (this.hook) await this.hook(router.host, command, params);
 
@@ -62,6 +65,7 @@ before(async () => {
 	});
 	({ default: mongoose } = await import("mongoose"));
 	({ asValue } = await import("awilix"));
+	({ routerGuard } = await import("../src/infrastructure/networking/mikrotik/lock-context.js"));
 	await mongoose.connect(mongoUri, { dbName: `ws_cancel_${process.pid}_${Date.now()}` });
 
 	({ container } = await import("../src/container/index.js"));
@@ -780,4 +784,84 @@ t("suspension just after a router was left enabled still disables it", async () 
 	assert.equal(router.box.hotspot[0].disabled, "true");
 	assert.equal(router.box.active.length, 0);
 	assert.equal((await read(old)).disconnection.status, "succeeded");
+});
+
+// ---- account suspend, pause and resume -------------------------------------
+const useCase = (name, accountId) => container.createScope().resolve(name).execute({ actorId: String(ids()), accountId });
+const runSuspendJobs = async () => {
+	for (const job of await waiting()) {
+		const data = job.data;
+		await job.remove();
+		await runJob({ data, attemptsMade: 0, opts: {} }, container);
+	}
+};
+async function connected() {
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	await link(account, router);
+	const sub = await makeSub(account);
+	const load = () => container.resolve("subscriptionRepository").findById(sub);
+	return { router, account, sub, load, manager: container.resolve("mikrotikManager"), user: router.box.hotspot[0] };
+}
+
+for (const [name, status] of [["suspendAccount", "suspended"], ["pauseAccount", "paused"]]) {
+	t(`${status}: disconnects, cannot be re-enabled, and resume restores`, async () => {
+		const { router, account, load, manager, user } = await connected();
+		await useCase(name, account.id);
+		await runSuspendJobs();
+		assert.equal(user.disabled, "true");
+
+		// Payment, renewal and delayed jobs all end up here.
+		const subscription = await load();
+		for (const action of ["provision", "resume"]) {
+			assert.equal((await manager[action](subscription, { routerId: router.id })).skipped, "not_entitled");
+		}
+		assert.equal(user.disabled, "true");
+
+		await useCase("resumeAccount", account.id);
+		await runSuspendJobs();
+		assert.equal(user.disabled, "false");
+	});
+}
+
+t("a suspend job overtaken by resumption does nothing", async () => {
+	const { account, user } = await connected();
+	await useCase("suspendAccount", account.id);
+	await useCase("resumeAccount", account.id);
+	await runSuspendJobs();
+	assert.equal(user.disabled, "false");
+});
+
+t("an old expiry job does not cut a newer subscription", async () => {
+	const { router, account, sub, load, manager, user } = await connected();
+	await Sub.updateOne({ _id: sub }, { status: "expired" });
+	await makeSub(account);
+	assert.equal((await manager.suspend(await load(), { routerId: router.id })).skipped, "superseded");
+	assert.equal(user.disabled, "false");
+});
+
+t("suspend and status changes wait for the account lock", async () => {
+	const { router, account, load, manager, user } = await connected();
+	const lock = container.resolve("accountProvisioningLock");
+	const subscription = await load();
+	await Sub.updateOne({ _id: subscription.id }, { status: "suspended" });
+	await redis.set(lock.keyFor(account.id), "other", "PX", 700);
+
+	const suspension = manager.suspend(subscription, { routerId: router.id });
+	const statusChange = useCase("pauseAccount", account.id);
+	await sleep(300);
+	assert.equal(user.disabled, "false");
+	assert.equal((await mongoose.connection.collection("accounts").findOne({ wsnId: account.wsnId })).status, "active");
+	await Promise.all([suspension, statusChange]);
+	assert.equal(user.disabled, "true");
+});
+
+t("status is rechecked right before the enable command", async () => {
+	const { router, account, load, manager, user } = await connected();
+	user.disabled = "true";
+	fakeClient.hook = async (host, command) => { if (command.endsWith("/user/set")) await suspend(account.id); };
+	const result = await manager.provision(await load(), { routerId: router.id });
+	assert.equal(result.skipped, "not_entitled");
+	assert.equal(user.disabled, "true");
 });

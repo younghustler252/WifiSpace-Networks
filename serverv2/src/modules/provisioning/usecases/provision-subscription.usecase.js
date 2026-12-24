@@ -12,7 +12,7 @@ export class ProvisionSubscription {
 		const subscription = await this.subscriptionRepository.findById(subscriptionId);
 		if (!subscription) return { skipped: "subscription_not_found" };
 
-		if (["activate", "resume"].includes(action) && !subscription.isActive()) {
+		if (["activate", "resume"].includes(action) && !subscription.grantsAccess()) {
 			return { skipped: `subscription_${subscription.status}` };
 		}
 
@@ -22,7 +22,7 @@ export class ProvisionSubscription {
 		const result = await handler.call(this.networkExecutor, subscription, metadata);
 		if (!result.success) throw new Error(result.error || "Provisioning failed");
 
-		if (result.result?.skipped === "not_entitled") return result;
+		if (["not_entitled", "superseded"].includes(result.result?.skipped)) return result;
 
 		if (action === "activate" && metadata.macAddress && metadata.routerId) {
 			await this.hotspotSessionRepository.upsertByMac(metadata.macAddress, {

@@ -1,33 +1,32 @@
-// usecases/admin/resume-account.usecase.js
-import { NotFoundError } from "../../../../shared/errors/domain.errors.js";
-import { ACCOUNT_ERROR_CODES } from "../../domain/account.enum.js";
+import { changeStatusUnderLock } from "./account-network.js";
 
 export class ResumeAccount {
-	constructor({ accountRepository, networkService, auditService }) {
+	constructor({ accountRepository, subscriptionRepository, networkService, auditService, accountProvisioningLock }) {
 		this.accountRepository = accountRepository;
+		this.subscriptionRepository = subscriptionRepository;
 		this.networkService = networkService;
 		this.auditService = auditService;
+		this.accountProvisioningLock = accountProvisioningLock;
 	}
 
 	async execute({ actorId, accountId, ip = null }) {
-		const account = await this.accountRepository.findById(accountId);
-		if (!account) throw new NotFoundError("Account not found", ACCOUNT_ERROR_CODES.ACCOUNT_NOT_FOUND);
+		const { account, previousStatus, updated } = await changeStatusUnderLock({
+			accountProvisioningLock: this.accountProvisioningLock, accountRepository: this.accountRepository,
+			accountId, change: (current) => current.activate()
+		});
 
-		const previousStatus = account.status;
-		account.activate();
+		// Only a subscription that entitles the customer now is reactivated. The
+		// job checks again under the lock before enabling anything.
+		const [current] = (await this.subscriptionRepository.findByAccountId(account.id))
+			.filter((s) => s.grantsAccess())
+			.sort((a, b) => new Date(b.expiresAt) - new Date(a.expiresAt));
+		const network = current ? await this.networkService.activate(current, {}) : { success: true, queued: false };
+		if (!network.success) console.error(`[ResumeAccount] ${account.id}: ${network.error}`);
 
-		const updated = await this.accountRepository.update(account.id, { status: account.status });
-
-		await this.networkService?.activate(null, { accountId: account.id }).catch((err) =>
-			console.error("[ResumeAccount] Network reactivation failed:", err.message)
-		);
-
-		if (this.auditService) {
-			await this.auditService.log({
-				actorId, action: "ACCOUNT_RESUMED", entity: "Account", entityId: account.id,
-				oldValue: { status: previousStatus }, newValue: { status: account.status }, ip
-			});
-		}
+		await this.auditService?.log({
+			actorId, action: "ACCOUNT_RESUMED", entity: "Account", entityId: account.id,
+			oldValue: { status: previousStatus }, newValue: { status: account.status, networkQueued: Boolean(network.queued) }, ip
+		});
 
 		return updated;
 	}

@@ -9,6 +9,8 @@ function normalizeMac(value) {
 function cleanComment(value) {
 	return String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
 }
+import { lockContext } from "../../infrastructure/networking/mikrotik/lock-context.js";
+import { ACCOUNT_STATUSES } from "../account/domain/account.enum.js";
 
 export class MikrotikManager {
 	constructor({ accountRepository, routerRepository, hotspotService, pppoeService, routerProvisioningRepository, userRepository, subscriptionRepository, accountProvisioningLock }) {
@@ -30,8 +32,12 @@ export class MikrotikManager {
 	}
 
 	resume(subscription, metadata = {}) {
+		return this._locked(subscription, () => this._whileEntitled(subscription, () => this._resume(subscription, metadata)));
+	}
+
+	suspend(subscription, metadata = {}) {
 		return this._locked(subscription, async () =>
-			(await this._isEntitled(subscription)) ? this._resume(subscription, metadata) : { success: true, skipped: "not_entitled" }
+			(await this._isStaleSuspend(subscription, metadata)) ? { success: true, skipped: "superseded" } : this._suspend(subscription, metadata)
 		);
 	}
 
@@ -47,14 +53,48 @@ export class MikrotikManager {
 		return this.accountProvisioningLock.withLock(subscription.accountId, work);
 	}
 
-	async _isEntitled(subscription) {
+	// The account must be active AND this subscription must grant access.
+	async _mayEnable(subscription) {
 		const current = await this.subscriptionRepository.findById(subscription.id);
-		return Boolean(current?.grantsAccess());
+		if (!current?.grantsAccess()) return false;
+		const account = await this.accountRepository.findById(current.accountId);
+		return account?.status === ACCOUNT_STATUSES.ACTIVE;
 	}
 
-	async _provisionIfEntitled(subscription, metadata) {
-		if (!(await this._isEntitled(subscription))) return { success: true, skipped: "not_entitled" };
-		return this._provision(subscription, metadata);
+	// Checks now, and again right before every command that enables access.
+	async _whileEntitled(subscription, work) {
+		const skipped = { success: true, skipped: "not_entitled" };
+		if (!(await this._mayEnable(subscription))) return skipped;
+
+		const assertMayEnable = async () => {
+			if (!(await this._mayEnable(subscription))) {
+				throw Object.assign(new Error("No longer entitled to access"), { code: "NOT_ENTITLED" });
+			}
+		};
+		try {
+			return await lockContext.run({ ...lockContext.getStore(), assertMayEnable }, work);
+		} catch (error) {
+			if (error.code === "NOT_ENTITLED") return skipped;
+			throw error;
+		}
+	}
+
+	_provisionIfEntitled(subscription, metadata) {
+		return this._whileEntitled(subscription, () => this._provision(subscription, metadata));
+	}
+
+	// A queued disconnection that has since been overtaken.
+	async _isStaleSuspend(subscription, metadata) {
+		const account = await this.accountRepository.findById(subscription.accountId);
+		if (account?.status !== ACCOUNT_STATUSES.ACTIVE) return false;
+		// Queued because the account was suspended or paused, and it is active again.
+		if (metadata.accountStatusChange) return true;
+
+		const current = await this.subscriptionRepository.findById(subscription.id);
+		// Deliberate suspensions of a live subscription (data cap) still apply.
+		if (current?.grantsAccess()) return false;
+		const all = await this.subscriptionRepository.findByAccountId(subscription.accountId);
+		return all.some((other) => other.id !== subscription.id && other.grantsAccess());
 	}
 
 	async _provision(subscription, metadata = {}) {
@@ -141,7 +181,7 @@ export class MikrotikManager {
 		return { autoConnected: true, method: "ppp_secret" };
 	}
 	
-	async suspend(subscription, metadata = {}) {
+	async _suspend(subscription, metadata = {}) {
 		const { account, router } = await this.loadContext(subscription, metadata);
 		const service = this.getService(account);
 
