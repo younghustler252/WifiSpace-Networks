@@ -12,6 +12,7 @@ const disconnectionSchema = new mongoose.Schema(
 		// touched: this cancellation disabled, or began disabling, an enabled user.
 		routers: [{ _id: false, routerId: String, name: String, outcome: String, error: String, touched: Boolean }],
 		requestedAt: Date,
+		holdsWhileExpiresAt: { type: Date, default: null },
 		completedAt: Date
 	},
 	{ _id: false }

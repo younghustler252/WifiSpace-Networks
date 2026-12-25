@@ -1,3 +1,4 @@
+import crypto from "crypto";
 // modules/provisioning/services/network.service.js
 import { provisioningQueue } from "../../../infrastructure/jobs/queues/provisioning.queue.js";
 import { SERVICE_TYPES } from "../../../shared/constants/service-type.enum.js";
@@ -12,7 +13,30 @@ export class NetworkService {
 	}
 
 	activate(subscription, metadata = {}) { return this._route("activate", subscription, metadata); }
-	suspend(subscription, metadata = {}) { return this._route("suspend", subscription, metadata); }
+	// Suspension, pause and expiry. Nothing is reported as disconnected here: the
+	// stored record stays pending until the job has confirmed every router.
+	async suspend(subscription, metadata = {}) {
+		// Asked for while the subscription still grants access: a data-cap block.
+		const dataCap = !metadata.accountStatusChange && !metadata.dueToExpiry && subscription.grantsAccess();
+		const requestId = crypto.randomUUID();
+		try {
+			const recorded = await this.subscriptionRepository.requestDisconnection(subscription.id, {
+				status: "pending", reason: null, requestId, requestedAt: new Date(), completedAt: null,
+				holdsWhileExpiresAt: dataCap ? subscription.expiresAt : null
+			});
+			if (!recorded) return { success: false, queued: false, error: "Subscription not found" };
+
+			const queued = await this.cancelDisconnect(subscription, { requestId });
+			if (queued.success) return { success: true, queued: true, requestId };
+
+			await this.subscriptionRepository.recordDisconnection(subscription.id, requestId, {
+				status: "failed", reason: `Could not queue the disconnection: ${queued.error}`, completedAt: new Date()
+			});
+			return { success: false, queued: false, error: queued.error };
+		} catch (error) {
+			return { success: false, queued: false, error: error.message || "Could not request disconnection" };
+		}
+	}
 	resume(subscription, metadata = {}) { return this._route("resume", subscription, metadata); }
 	disconnect(subscription, metadata = {}) { return this._route("disconnect", subscription, metadata); }
 	disconnectDevice(subscription, metadata = {}) { return this._route("disconnectDevice", subscription, metadata); }

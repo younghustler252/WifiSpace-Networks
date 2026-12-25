@@ -56,11 +56,14 @@ export class CancelSubscription {
 			graceEndsAt: subscription.graceEndsAt ?? null, autoRenewEnabled: subscription.autoRenewEnabled
 		};
 
-		const skipReason = await this._reasonToLeaveRouterAlone(subscription);
+		// An earlier disconnection that never finished still has to be completed.
+		const earlier = subscription.disconnection;
+		const unfinished = ["pending", "failed", "manual_review", "restore_failed"].includes(earlier?.status);
+		const skipReason = unfinished ? null : await this._reasonToLeaveRouterAlone(subscription);
 		const now = new Date();
 		const disconnection = {
 			status: skipReason ? DISCONNECTION_STATUSES.NOT_REQUIRED : DISCONNECTION_STATUSES.PENDING,
-			reason: skipReason, requestId: crypto.randomUUID(), routers: [],
+			reason: skipReason, requestId: crypto.randomUUID(), routers: unfinished ? earlier.routers.filter((r) => r.touched) : [],
 			requestedAt: now, completedAt: skipReason ? now : null
 		};
 

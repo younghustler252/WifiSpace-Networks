@@ -1,5 +1,5 @@
 // usecases/admin/force-expire-subscription.usecase.js
-import { NotFoundError, ValidationError } from "../../../../shared/errors/domain.errors.js";
+import { NotFoundError, ValidationError, ConflictError } from "../../../../shared/errors/domain.errors.js";
 import { SUBSCRIPTION_ERROR_CODES, SUBSCRIPTION_STATUSES } from "../../domain/subscription.enum.js";
 
 export class ForceExpireSubscription {
@@ -20,9 +20,7 @@ export class ForceExpireSubscription {
 		subscription.expire();
 		const updated = await this.subscriptionRepository.update(subscription.id, subscription);
 
-		await this.networkService.suspend(subscription, { dueToExpiry: true }).catch((err) =>
-			console.error("[ForceExpireSubscription] Network disconnect failed:", err.message)
-		);
+		const network = await this.networkService.suspend(subscription, { dueToExpiry: true });
 
 		if (this.auditService) {
 			await this.auditService.log({
@@ -30,6 +28,9 @@ export class ForceExpireSubscription {
 			});
 		}
 
+		if (!network.success) {
+			throw new ConflictError("Subscription expired, but its disconnection could not be queued. Retry the disconnection.", "DISCONNECTION_NOT_QUEUED");
+		}
 		return updated;
 	}
 }

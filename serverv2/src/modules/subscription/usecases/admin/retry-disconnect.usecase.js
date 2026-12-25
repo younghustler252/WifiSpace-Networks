@@ -17,7 +17,7 @@ export class RetryDisconnect {
 
 		const current = subscription.disconnection ?? null;
 		// Records canceled before this status existed have none, and may be checked.
-		if (subscription.status !== SUBSCRIPTION_STATUSES.CANCELED || (current && !RETRYABLE.includes(current.status))) {
+		if (current ? !RETRYABLE.includes(current.status) : subscription.status !== SUBSCRIPTION_STATUSES.CANCELED) {
 			throw new ValidationError("There is no disconnection to retry", CODES.DISCONNECTION_NOT_RETRYABLE);
 		}
 
@@ -25,7 +25,7 @@ export class RetryDisconnect {
 		const updated = await this.subscriptionRepository.restartDisconnection(subscription.id, current?.requestId ?? null, {
 			status: STATUS.PENDING, reason: null, requestId,
 			// Kept so a retry still knows which users it has to restore.
-			routers: current?.routers ?? [], requestedAt: new Date(), completedAt: null
+			routers: current?.routers ?? [], holdsWhileExpiresAt: current?.holdsWhileExpiresAt ?? null, requestedAt: new Date(), completedAt: null
 		});
 		if (!updated) throw new ConflictError("This disconnection was just updated. Reload and try again.", CODES.SUBSCRIPTION_CHANGED);
 

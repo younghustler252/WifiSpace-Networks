@@ -1,3 +1,4 @@
+import { ConflictError } from "../../../../shared/errors/domain.errors.js";
 import { changeStatusUnderLock, disconnectAccount } from "./account-network.js";
 
 export class SuspendAccount {
@@ -22,6 +23,9 @@ export class SuspendAccount {
 			oldValue: { status: previousStatus }, newValue: { status: account.status, reason, networkQueued: Boolean(network.queued) }, ip
 		});
 
+		if (!network.success) {
+			throw new ConflictError("Account suspended, but the disconnection could not be queued. Try again.", "DISCONNECTION_NOT_QUEUED");
+		}
 		return updated;
 	}
 }

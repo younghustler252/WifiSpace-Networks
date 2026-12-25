@@ -1,3 +1,12 @@
+// The only routers ever contacted: assigned, provisioned by this app, or
+// connected through. Never a scan of unrelated routers.
+export async function linkedRouterIds({ accountRepository, routerProvisioningRepository, hotspotSessionRepository }, account) {
+	const assigned = account.routerId ?? (await accountRepository.findStoredRouterId(account.id));
+	const provisioned = await routerProvisioningRepository.findByAccount(account.id);
+	const connected = await hotspotSessionRepository.findRouterIdsByAccount(account.id);
+	return [...new Set([assigned, ...provisioned.map((p) => p.routerId), ...connected].filter(Boolean).map(String))];
+}
+
 // Disables an account's router user everywhere it is linked and confirms it.
 // Used for termination and deletion, under the account lock. Never removes users.
 export class RouterAccessService {
@@ -13,10 +22,7 @@ export class RouterAccessService {
 	async disable(account, { assertHeld }) {
 		if (!account.wsnId) return { confirmed: false, reason: "The account has no WSN ID", routers: [] };
 
-		const assigned = account.routerId ?? (await this.accountRepository.findStoredRouterId(account.id));
-		const provisioned = await this.routerProvisioningRepository.findByAccount(account.id);
-		const connected = await this.hotspotSessionRepository.findRouterIdsByAccount(account.id);
-		const ids = [...new Set([assigned, ...provisioned.map((p) => p.routerId), ...connected].filter(Boolean).map(String))];
+		const ids = await linkedRouterIds(this, account);
 
 		const service = this.mikrotikManager.getService(account);
 		const routers = await Promise.all(ids.map((routerId) => this._disableOn(routerId, account.wsnId, service, assertHeld)));

@@ -1,11 +1,13 @@
-import { DISCONNECTION_STATUSES as STATUS, SUBSCRIPTION_STATUSES } from "../../subscription/domain/subscription.enum.js";
+import { DISCONNECTION_STATUSES as STATUS } from "../../subscription/domain/subscription.enum.js";
+import { linkedRouterIds } from "../services/router-access.service.js";
 import { ACCOUNT_STATUSES } from "../../account/domain/account.enum.js";
 
 const SESSION_REMOVAL_ATTEMPTS = 3;
 
 const isDisabled = (user) => ["true", "yes"].includes(String(user?.disabled));
 
-// Disables the router user of a canceled subscription. The router user is never
+// Disables the router user for any subscription disconnection (cancel, suspend,
+// pause, expiry). The router user is never
 // deleted, and the only identity trusted is an exact wsnId match.
 export class DisconnectCanceledSubscription {
 	constructor({ subscriptionRepository, accountRepository, routerRepository, routerProvisioningRepository, mikrotikManager, accountProvisioningLock, hotspotSessionRepository, auditService }) {
@@ -39,14 +41,16 @@ export class DisconnectCanceledSubscription {
 	}
 
 	_isCurrentRequest(subscription, requestId) {
-		return subscription.status === SUBSCRIPTION_STATUSES.CANCELED
-			&& subscription.disconnection?.requestId === requestId
+		return subscription.disconnection?.requestId === requestId
 			&& [STATUS.PENDING, STATUS.FAILED, STATUS.RESTORE_FAILED].includes(subscription.disconnection.status);
 	}
 
 	async _entitledSubscription(subscription) {
 		const all = await this.subscriptionRepository.findByAccountId(subscription.accountId);
-		return all.find((other) => other.id !== subscription.id && other.grantsAccess()) ?? null;
+				// A data-cap suspension overrides its own subscription until it is renewed.
+		const held = subscription.disconnection?.holdsWhileExpiresAt;
+		const overridden = (other) => other.id === subscription.id && held && new Date(other.expiresAt).getTime() === new Date(held).getTime();
+		return all.find((other) => other.grantsAccess() && !overridden(other)) ?? null;
 	}
 
 	async _disconnect(subscriptionId, requestId, isFinalAttempt, lock) {
@@ -62,14 +66,14 @@ export class DisconnectCanceledSubscription {
 		if (await this._mayEnable(subscription)) {
 			// An earlier attempt may already have disabled this customer.
 			if (touched.size) return this._restore(context, previous);
-			return this._record(subscription, requestId, { status: STATUS.NOT_REQUIRED, reason: "Another subscription on this account is active" });
+			return this._record(subscription, requestId, { status: STATUS.NOT_REQUIRED, reason: "A subscription currently entitles this account" });
 		}
 
 		if (!account?.wsnId) {
 			return this._record(subscription, requestId, { status: STATUS.MANUAL_REVIEW, reason: "The account or its WSN ID is missing" });
 		}
 
-		const routerIds = [...new Set([...(await this._relevantRouterIds(account)), ...touched])];
+		const routerIds = [...new Set([...(await linkedRouterIds(this, account)), ...touched])];
 		if (!routerIds.length) {
 			return this._record(subscription, requestId, { status: STATUS.MANUAL_REVIEW, reason: "No router is linked to this account, so its identity cannot be established" });
 		}
@@ -107,17 +111,6 @@ export class DisconnectCanceledSubscription {
 		}
 
 		return this._record(subscription, requestId, { status: STATUS.MANUAL_REVIEW, reason: `No linked router has a user named ${account.wsnId}`, routers });
-	}
-
-	// Only routers with evidence linking them to this account: assigned,
-	// provisioned by this app, or connected through. Never a broad scan; with no
-	// link the case goes to manual review.
-	async _relevantRouterIds(account) {
-		const assigned = account.routerId ?? (await this.accountRepository.findStoredRouterId(account.id));
-		const provisioned = await this.routerProvisioningRepository.findByAccount(account.id);
-		const connected = await this.hotspotSessionRepository.findRouterIdsByAccount(account.id);
-
-		return [...new Set([assigned, ...provisioned.map((entry) => entry.routerId), ...connected].filter(Boolean).map(String))];
 	}
 
 	async _inspect(routerId, account, service, touched) {
