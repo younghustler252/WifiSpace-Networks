@@ -1,5 +1,5 @@
 import { ConflictError } from "../../../../shared/errors/domain.errors.js";
-import { changeStatusUnderLock, UNCHECKED } from "./account-network.js";
+import { changeStatusUnderLock, enforceRouterAccess, UNCHECKED } from "./account-network.js";
 
 export class DeleteAccount {
 	constructor({ accountRepository, routerAccessService, auditService, accountProvisioningLock }) {
@@ -16,8 +16,10 @@ export class DeleteAccount {
 			accountId, change: (current) => current.terminate(),
 			// Disabled first: once soft-deleted the worker can no longer load it.
 			whileLocked: async (current, lock) => {
-				const result = await this.routerAccessService.disable(current, lock);
-				if (result.confirmed || manualRouterCheck) {
+				const result = await enforceRouterAccess(this, "delete")(current, lock);
+				// An account that never had access, with no router to ask, may still be deleted.
+				const nothingToRemove = result.neverActivated && !result.routers.length;
+				if (result.confirmed || nothingToRemove || manualRouterCheck) {
 					await lock.assertHeld();
 					await this.accountRepository.update(current.id, { status: current.status, deletedAt: new Date() });
 					result.deleted = true;

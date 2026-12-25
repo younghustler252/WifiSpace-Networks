@@ -36,17 +36,23 @@ export async function changeStatusUnderLock({ accountProvisioningLock, accountRe
 }
 
 // Reported when the router step itself did not finish.
-export const UNCHECKED = { confirmed: false, reason: "The routers could not be checked", routers: [] };
+export const UNCHECKED = { confirmed: false, status: "failed", reason: "The routers could not be checked", routers: [] };
 
-// Queues removal of router access for a suspended or paused account.
-export async function disconnectAccount({ subscriptionRepository, networkService }, accountId) {
-	const all = await subscriptionRepository.findByAccountId(accountId);
-	// Any activated record can carry the job; prefer the one giving access now.
-	const carrier = all.find((s) => s.grantsAccess())
-		?? all.filter((s) => s.status !== "pending").sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
-	if (!carrier) return { success: true, queued: false };
+// The router step for suspend, pause, terminate and delete, run under the
+// account lock. The account is suspended or closed, so no subscription entitles
+// it. The result is saved on the account; running the action again retries.
+export const enforceRouterAccess = ({ routerAccessService, accountRepository }, operation) => async (account, lock) => {
+	const record = ({ status, reason, routers }) =>
+		accountRepository.recordRouterAccess(account.id, { status, reason, routers, operation, checkedAt: new Date() });
 
-	const result = await networkService.suspend(carrier, { accountStatusChange: true });
-	if (!result.success) console.error(`[disconnectAccount] ${accountId}: ${result.error}`);
+	// Saved first, so an interrupted check does not look like a success.
+	await record({ status: "pending", reason: null, routers: [] });
+	let result;
+	try {
+		result = await routerAccessService.disable(account, lock);
+	} catch (error) {
+		result = { ...UNCHECKED, reason: error.message || UNCHECKED.reason };
+	}
+	await record(result);
 	return result;
-}
+};

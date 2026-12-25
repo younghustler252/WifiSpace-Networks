@@ -260,6 +260,10 @@ export class AccountRepositoryMongo extends BaseRepository {
 
 	// The stored value, even where the account type does not map it (hotspot
 	// records can carry one from older data).
+	async recordRouterAccess(accountId, routerAccess) {
+		await this.model.updateOne({ _id: accountId }, { $set: { routerAccess } });
+	}
+
 	async findStoredRouterId(accountId) {
 		const doc = await this.model.findById(accountId).lean();
 		return doc?.routerId ? String(doc.routerId) : null;

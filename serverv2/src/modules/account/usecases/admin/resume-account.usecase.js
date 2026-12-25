@@ -15,6 +15,9 @@ export class ResumeAccount {
 			accountId, change: (current) => current.activate()
 		});
 
+		// The earlier disconnection result no longer describes this account.
+		await this.accountRepository.recordRouterAccess(account.id, null);
+
 		// Only a subscription that entitles the customer now is reactivated. The
 		// job checks again under the lock before enabling anything.
 		const [current] = (await this.subscriptionRepository.findByAccountId(account.id))

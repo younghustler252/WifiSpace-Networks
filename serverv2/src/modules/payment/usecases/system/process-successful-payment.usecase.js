@@ -70,7 +70,10 @@ export class ProcessSuccessfulPayment {
 	}
 
 	async _apply(payment, gatewayData, lease) {
+		// Applying an already successful payment must not move its reporting date.
+		const processedAt = payment.isSuccessful() ? payment.processedAt : null;
 		payment.markSuccessful();
+		if (processedAt) payment.processedAt = processedAt;
 		const { authorization, customerEmail, ...rest } = gatewayData;
 		payment.metadata = { ...payment.metadata, ...rest };
 

@@ -1,5 +1,5 @@
 import { ConflictError } from "../../../../shared/errors/domain.errors.js";
-import { changeStatusUnderLock, UNCHECKED } from "./account-network.js";
+import { changeStatusUnderLock, enforceRouterAccess, UNCHECKED } from "./account-network.js";
 
 export class TerminateAccount {
 	constructor({ accountRepository, routerAccessService, auditService, accountProvisioningLock }) {
@@ -14,7 +14,7 @@ export class TerminateAccount {
 		const { account, previousStatus, updated, network = UNCHECKED } = await changeStatusUnderLock({
 			accountProvisioningLock: this.accountProvisioningLock, accountRepository: this.accountRepository,
 			accountId, change: (current) => current.terminate(),
-			whileLocked: (current, lock) => this.routerAccessService.disable(current, lock)
+			whileLocked: enforceRouterAccess(this, "terminate")
 		});
 
 		await this.auditService?.log({
@@ -25,6 +25,6 @@ export class TerminateAccount {
 		if (!network.confirmed) {
 			throw new ConflictError(`Account terminated, but router access is not confirmed removed. ${network.reason}. Run Terminate again, or disable the user on the router.`);
 		}
-		return updated;
+		return this.accountRepository.findById(updated.id);
 	}
 }

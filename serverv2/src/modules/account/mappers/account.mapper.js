@@ -27,8 +27,11 @@ export class AccountMapper {
 			updatedAt: raw.updatedAt
 		};
 
+		// Not a constructor field, and never part of toPersistence.
+		const withAccess = (account) => Object.assign(account, { routerAccess: raw.routerAccess ?? null });
+
 		if (raw.serviceType === SERVICE_TYPES.PPPOE) {
-			return new PppoeAccount({
+			return withAccess(new PppoeAccount({
 				...base,
 				routerId: raw.routerId?.toString() || null,
 				routerProfile: raw.routerProfile,
@@ -38,18 +41,18 @@ export class AccountMapper {
 				macAddress: raw.macAddress ?? null,
 				staticIp: raw.staticIp ?? null,
 				requestedLocation: raw.requestedLocation ?? null
-			});
+			}));
 		}
 
 		if (raw.serviceType === SERVICE_TYPES.HOTSPOT) {
-			return new HotspotAccount({
+			return withAccess(new HotspotAccount({
 				...base,
 				maxDevices: raw.maxDevices,
 				routerPassword: raw.routerPassword ?? null
-			});
+			}));
 		}
 
-		return new Account(base);
+		return withAccess(new Account(base));
 	}
 
 	static toPersistence(account) {

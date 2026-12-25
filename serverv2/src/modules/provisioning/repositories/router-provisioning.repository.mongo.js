@@ -33,6 +33,11 @@ export class RouterProvisioningRepositoryMongo extends BaseRepository {
 		return this.mapArray(docs);
 	}
 
+	// Raw IDs: a link to a deleted router must not disappear.
+	async findRouterIdsByAccount(accountId) {
+		return (await this.model.distinct("routerId", { accountId })).filter(Boolean).map(String);
+	}
+
 	async findByAccount(accountId, { status } = {}) {
 		const filter = { accountId };
 		if (status) filter.status = status;

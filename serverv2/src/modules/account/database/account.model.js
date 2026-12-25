@@ -5,6 +5,9 @@ import { ACCOUNT_TYPE_LIST, APPROVAL_STATUS_LIST, ACCOUNT_STATUS_LIST } from "..
 const accountSchema = new mongoose.Schema(
 	{
 		userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+		// Result of the last router disconnection for a suspend, pause or
+		// termination. Written only by recordRouterAccess.
+		routerAccess: { type: mongoose.Schema.Types.Mixed, default: null },
 		wsnId: { type: String, required: true, unique: true, trim: true },
 		accountType: { type: String, enum: ACCOUNT_TYPE_LIST, default: "personal" },
 		businessName: { type: String, trim: true },

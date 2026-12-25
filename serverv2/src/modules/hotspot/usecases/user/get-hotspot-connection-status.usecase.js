@@ -17,7 +17,8 @@ export class GetHotspotConnectionStatus {
 		let payment = await this.paymentRepository.findByGatewayReference(reference);
 		if (!payment || payment.isDuplicate()) throw new NotFoundError("Payment not found", PAYMENT_ERROR_CODES.PAYMENT_NOT_FOUND);
 
-		if (payment.isPending()) payment = await this._reconcile(payment);
+		// Also finishes a payment that succeeded but was never applied.
+		if (payment.isPending() || (payment.isSuccessful() && !payment.businessProcessed)) payment = await this._reconcile(payment);
 
 		const base = { paymentStatus: payment.status, businessProcessed: payment.businessProcessed, connected: false };
 
@@ -40,6 +41,12 @@ export class GetHotspotConnectionStatus {
 		if (!acquired) return payment;
 
 		try {
+			// Already confirmed: only applying it remains.
+			if (payment.isSuccessful()) {
+				const processed = await this.processSuccessfulPayment.execute({ payment, gatewayData: {} });
+				return processed.payment ?? payment;
+			}
+
 			const provider = this.paymentGatewayRegistry.get(payment.gateway);
 			const result = await provider.verifyTransaction(payment.gatewayReference);
 

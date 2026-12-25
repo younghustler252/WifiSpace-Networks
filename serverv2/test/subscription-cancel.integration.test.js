@@ -917,7 +917,7 @@ t("an unreachable router blocks deletion until it can be confirmed", async () =>
 t("an unlocatable user needs a manual check; a never-activated account does not", async () => {
 	const used = await makeAccount();
 	await makeSub(used);
-	await assert.rejects(run("deleteAccount", used.id), /could not be located/);
+	await assert.rejects(run("deleteAccount", used.id), /No router is linked/);
 	await run("deleteAccount", used.id, { manualRouterCheck: true });
 	assert.ok((await rawAccount(used.id)).deletedAt);
 

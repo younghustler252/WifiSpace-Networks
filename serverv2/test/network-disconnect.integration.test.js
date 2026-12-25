@@ -304,3 +304,48 @@ t("canceling after a failed expiry disconnection finishes the job", async () => 
 	assert.equal((await read(sub)).disconnection.status, "succeeded");
 	assert.equal(user.disabled, "true");
 });
+
+// ---- account actions without a subscription --------------------------------
+const act = (name, accountId) => container.createScope().resolve(name).execute({ actorId: String(ids()), accountId });
+const accessOf = async (id) => (await mongoose.connection.collection("accounts").findOne({ _id: new mongoose.Types.ObjectId(id) })).routerAccess;
+async function bare(linked = true) {
+	const router = await makeRouter("r1");
+	const account = await makeAccount();
+	addUser(router, "hotspot", account.wsnId);
+	if (linked) await link(account, router);
+	return { router, account, user: router.box.hotspot[0] };
+}
+
+for (const [name, status] of [["suspendAccount", "suspend"], ["pauseAccount", "pause"], ["terminateAccount", "terminate"]]) {
+	t(`${status} without a subscription still disables the linked user, and retries`, async () => {
+		const { router, account, user } = await bare();
+		router.box.down = true;
+		await assert.rejects(act(name, account.id), /not confirmed/);
+		assert.equal((await accessOf(account.id)).status, "failed");
+		router.box.down = false;
+		await act(name, account.id);
+		assert.equal((await accessOf(account.id)).status, "disabled");
+		assert.equal((await accessOf(account.id)).operation, status);
+		assert.equal(user.disabled, "true");
+		assert.equal(router.box.active.length, 0);
+	});
+}
+
+t("no link or a missing router record is manual review, not success", async () => {
+	const unlinked = await bare(false);
+	await assert.rejects(act("suspendAccount", unlinked.account.id), /cannot be established/);
+	assert.equal((await accessOf(unlinked.account.id)).status, "manual_review");
+	assert.equal(fakeClient.log.length, 0);
+
+	const missing = await makeAccount();
+	await link(missing, { id: String(ids()) });
+	await assert.rejects(act("pauseAccount", missing.id), /no longer exists/);
+	assert.equal((await accessOf(missing.id)).status, "manual_review");
+});
+
+t("resuming clears the earlier disconnection result", async () => {
+	const { account } = await bare();
+	await act("suspendAccount", account.id);
+	await act("resumeAccount", account.id);
+	assert.equal(await accessOf(account.id), null);
+});

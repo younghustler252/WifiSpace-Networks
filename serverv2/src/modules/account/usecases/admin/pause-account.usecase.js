@@ -1,31 +1,30 @@
 import { ConflictError } from "../../../../shared/errors/domain.errors.js";
-import { changeStatusUnderLock, disconnectAccount } from "./account-network.js";
+import { changeStatusUnderLock, enforceRouterAccess, UNCHECKED } from "./account-network.js";
 
 export class PauseAccount {
-	constructor({ accountRepository, subscriptionRepository, networkService, auditService, accountProvisioningLock }) {
+	constructor({ accountRepository, routerAccessService, auditService, accountProvisioningLock }) {
 		this.accountRepository = accountRepository;
-		this.subscriptionRepository = subscriptionRepository;
-		this.networkService = networkService;
+		this.routerAccessService = routerAccessService;
 		this.auditService = auditService;
 		this.accountProvisioningLock = accountProvisioningLock;
 	}
 
+	// Safe to run again: it rechecks the routers.
 	async execute({ actorId, accountId, reason = null, ip = null }) {
-		const { account, previousStatus, updated } = await changeStatusUnderLock({
+		const { account, previousStatus, updated, network = UNCHECKED } = await changeStatusUnderLock({
 			accountProvisioningLock: this.accountProvisioningLock, accountRepository: this.accountRepository,
-			accountId, change: (current) => current.pause()
+			accountId, change: (current) => current.pause(),
+			whileLocked: enforceRouterAccess(this, "pause")
 		});
-
-		const network = await disconnectAccount(this, account.id);
 
 		await this.auditService?.log({
 			actorId, action: "ACCOUNT_PAUSED", entity: "Account", entityId: account.id,
-			oldValue: { status: previousStatus }, newValue: { status: account.status, reason, networkQueued: Boolean(network.queued) }, ip
+			oldValue: { status: previousStatus }, newValue: { status: account.status, reason, network }, ip
 		});
 
-		if (!network.success) {
-			throw new ConflictError("Account paused, but the disconnection could not be queued. Try again.", "DISCONNECTION_NOT_QUEUED");
+		if (!network.confirmed) {
+			throw new ConflictError(`Account paused, but router access is not confirmed removed. ${network.reason}. Run Pause again, or disable the user on the router.`);
 		}
-		return updated;
+		return this.accountRepository.findById(updated.id);
 	}
 }

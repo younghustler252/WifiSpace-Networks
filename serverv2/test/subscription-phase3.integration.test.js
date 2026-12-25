@@ -385,3 +385,21 @@ t("verify reports success only once the payment has been applied", async () => {
 	assert.equal((await stored(id)).businessProcessed, true);
 	assert.equal(inDays((await read(sub)).expiresAt), 40, "applied exactly once");
 });
+
+t("the hotspot status check applies a successful, unprocessed payment", async () => {
+	const { account, sub, planId } = await renewable();
+	const paidAt = new Date(Date.now() - 40 * DAY);
+	const id = await makePayment(account, planId, "renewal", { status: "successful", processedAt: paidAt });
+	const reference = (await stored(id)).gatewayReference;
+	const check = () => container.createScope().resolve("getHotspotConnectionStatus").execute({ reference });
+
+	const lock = await paymentsRepo().claimForProcessing(id);
+	assert.equal((await check()).stage, "awaiting_payment");
+	await paymentsRepo().releaseProcessingLock(id, lock.lockToken);
+	await redis.del(`hotspot-verify:${id}`); // the check is throttled
+
+	const result = await check();
+	assert.equal(result.businessProcessed, true);
+	assert.equal(inDays((await read(sub)).expiresAt), 40);
+	assert.equal((await stored(id)).processedAt.getTime(), paidAt.getTime(), "reporting date unchanged");
+});
