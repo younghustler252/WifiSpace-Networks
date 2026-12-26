@@ -51,12 +51,14 @@ function ExtendDialog({ subscription, onClose }: DialogProps) {
 
 	const parsed = Number(days);
 	const valid = days.trim() !== "" && Number.isInteger(parsed) && parsed !== 0;
+	// The time the dialog opened, so rendering stays pure.
+	const [now] = useState(() => Date.now());
 	// Mirrors Subscription.extend() on the server.
 	const expiry = subscription.expiresAt ? new Date(subscription.expiresAt).getTime() : null;
 	const fromExpiry =
-		parsed < 0 || subscription.status === "suspended" || (subscription.status === "active" && expiry !== null && expiry > Date.now());
+		parsed < 0 || subscription.status === "suspended" || (subscription.status === "active" && expiry !== null && expiry > now);
 	const preview =
-		valid ? new Date((fromExpiry && expiry !== null ? expiry : Date.now()) + parsed * DAY_MS).toISOString() : null;
+		valid ? new Date((fromExpiry && expiry !== null ? expiry : now) + parsed * DAY_MS).toISOString() : null;
 
 	return (
 		<ConfirmDialog

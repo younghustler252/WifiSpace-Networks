@@ -5,7 +5,14 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 
 const mongoUri = process.env.MONGO_TEST_URI;
-const redisUrl = process.env.REDIS_TEST_URL;
+// Each integration file flushes its Redis database and files run in parallel,
+// so each one takes its own database, counted from the one in REDIS_TEST_URL.
+const REDIS_DB_OFFSET = 2;
+const redisUrl = process.env.REDIS_TEST_URL && (() => {
+	const url = new URL(process.env.REDIS_TEST_URL);
+	url.pathname = `/${(Number(url.pathname.slice(1) || 0) + REDIS_DB_OFFSET) % 16}`;
+	return url.href;
+})();
 const skip = mongoUri && redisUrl ? false : "MONGO_TEST_URI and REDIS_TEST_URL are required";
 
 let mongoose, container, asValue, server, base, queue, redis, createWorker, runJob, Sub, Audit, Payment;
@@ -372,4 +379,42 @@ t("a retry keeps its identity and a failed router whose link has gone", async ()
 	assert.equal(second.routers.length, 2);
 	const writes = () => fakeClient.log.filter((c) => c.host === "up" && c.command.endsWith("/set")).length;
 	assert.equal(writes(), 1, "the confirmed router is only read on retry");
+});
+
+t("customer responses never include router disconnection records", async () => {
+	const { account, sub } = await setup();
+	await suspendSub(await makeUser(), sub);
+	await drain();
+	await act("suspendAccount", account.id);
+	const owner = await mongoose.connection.collection("accounts").findOne({ _id: new mongoose.Types.ObjectId(account.id) });
+	const user = { token: container.resolve("tokenService").generateAccessToken({ sub: String(owner.userId), id: String(owner.userId), role: "customer" }) };
+	const root = base.replace("/subscriptions/admin", "");
+	const get = async (url) => {
+		const res = await fetch(url, { headers: { authorization: `Bearer ${user.token}` } });
+		assert.equal(res.status, 200, url);
+		return (await res.json()).data;
+	};
+	await mongoose.connection.collection("subscriptions").updateOne({ _id: new mongoose.Types.ObjectId(sub) }, { $set: { userId: owner.userId } });
+
+	const subscriptions = await get(`${root}/subscriptions/me`);
+	assert.equal(subscriptions.length, 1);
+	assert.ok(!("disconnection" in subscriptions[0]));
+	const accounts = await get(`${root}/accounts/me`);
+	assert.equal(accounts.length, 1);
+	assert.ok(!("routerAccess" in accounts[0]));
+});
+
+t("only someone who may cancel can end a live subscription by terminating", async () => {
+	const { account, user } = await setup();
+	const root = base.replace("/subscriptions/admin", "/accounts/admin");
+	const terminate = async (actor, body) => (await fetch(`${root}/${account.id}/terminate`, {
+		method: "PATCH", headers: { "content-type": "application/json", authorization: `Bearer ${actor.token}` }, body: JSON.stringify(body)
+	})).status;
+	const staff = await makeUser("staff");
+
+	assert.equal(await terminate(staff, { confirmEndActiveSubscription: true }), 403);
+	assert.equal(await terminate(staff, {}), 409);
+	assert.equal(user.disabled, "false");
+	assert.equal(await terminate(await makeUser(), { confirmEndActiveSubscription: true }), 200);
+	assert.equal(user.disabled, "true");
 });

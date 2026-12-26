@@ -5,7 +5,14 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 
 const mongoUri = process.env.MONGO_TEST_URI;
-const redisUrl = process.env.REDIS_TEST_URL;
+// Each integration file flushes its Redis database and files run in parallel,
+// so each one takes its own database, counted from the one in REDIS_TEST_URL.
+const REDIS_DB_OFFSET = 0;
+const redisUrl = process.env.REDIS_TEST_URL && (() => {
+	const url = new URL(process.env.REDIS_TEST_URL);
+	url.pathname = `/${(Number(url.pathname.slice(1) || 0) + REDIS_DB_OFFSET) % 16}`;
+	return url.href;
+})();
 const skip = mongoUri && redisUrl ? false : "MONGO_TEST_URI and REDIS_TEST_URL are required";
 
 let mongoose, container, asValue, server, base, queue, redis, createWorker, runJob, Sub, Audit, Payment;

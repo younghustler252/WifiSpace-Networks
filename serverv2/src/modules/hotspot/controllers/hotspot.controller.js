@@ -1,3 +1,4 @@
+import { customerView } from "../../../shared/utils/customer-view.js";
 // controllers/hotspot.controller.js
 import { successResponse } from "../../../shared/utils/api-response.js";
 
@@ -18,12 +19,13 @@ export class HotspotController {
 
 	resolveSession = async (req, res) => {
 		const result = await this.resolveHotspotSessionUseCase.execute({ ...req.query });
-		return successResponse({ res, data: result, message: "Session resolved" });
+		const data = result.subscription ? { ...result, subscription: customerView(result.subscription) } : result;
+		return successResponse({ res, data, message: "Session resolved" });
 	};
 
 	authenticate = async (req, res) => {
 		const result = await this.authenticateHotspotSessionUseCase.execute({ ...req.body, ip: req.ip });
-		return successResponse({ res, data: { session: result.session.toJSON(), account: result.account.toJSON() }, message: "Authenticated successfully" });
+		return successResponse({ res, data: { session: result.session.toJSON(), account: customerView(result.account) }, message: "Authenticated successfully" });
 	};
 
 	startHotspot = async (req, res) => {
