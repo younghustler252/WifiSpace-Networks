@@ -9,6 +9,9 @@ const { PENDING, FAILED, MANUAL_REVIEW, RESTORE_FAILED } = DISCONNECTION_STATUSE
 const UNFINISHED_FINAL = [FAILED, MANUAL_REVIEW, RESTORE_FAILED];
 const UNFINISHED = [PENDING, ...UNFINISHED_FINAL];
 
+// Carried into a newer request: anything changed, or not yet settled.
+export const unresolvedRouters = (routers = []) => routers.filter((r) => r.touched || !["disabled", "not_found", "restored"].includes(r.outcome));
+
 export class SubscriptionRepositoryMongo extends BaseRepository {
 	constructor() {
 		super(SubscriptionModel, SubscriptionMapper);
@@ -135,10 +138,10 @@ export class SubscriptionRepositoryMongo extends BaseRepository {
 			const current = await this.model.findById(id).lean();
 			if (!current) return null;
 			const previous = current.disconnection ?? null;
-			const routers = previous && UNFINISHED.includes(previous.status) ? previous.routers.filter((r) => r.touched) : [];
+			const routers = previous && UNFINISHED.includes(previous.status) ? unresolvedRouters(previous.routers) : [];
 			const doc = await this.model.findOneAndUpdate(
 				{ _id: id, "disconnection.requestId": previous?.requestId ?? null },
-				{ $set: { disconnection: { ...request, routers }, mikrotikStatus: "pending", mikrotikError: null } },
+				{ $set: { disconnection: { ...request, originRequestId: request.requestId, routers }, mikrotikStatus: "pending", mikrotikError: null } },
 				{ new: true, runValidators: true }
 			).lean();
 			if (doc) return this.mapOne(doc);

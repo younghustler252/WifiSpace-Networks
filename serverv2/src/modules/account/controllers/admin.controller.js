@@ -147,7 +147,8 @@ export class AdminController {
 
 	deleteAccount = async (req, res) => {
 		const result = await this.deleteAccountUseCase.execute({
-			actorId: req.user.id, accountId: req.params.id, manualRouterCheck: req.body?.manualRouterCheck === true, ip: req.ip
+			actorId: req.user.id, accountId: req.params.id, manualRouterCheck: req.body?.manualRouterCheck === true,
+			confirmEndActiveSubscription: req.body?.confirmEndActiveSubscription === true, ip: req.ip
 		});
 		return successResponse({ res, message: result.message });
 	};

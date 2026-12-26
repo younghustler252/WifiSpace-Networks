@@ -1,9 +1,10 @@
 import { ConflictError } from "../../../../shared/errors/domain.errors.js";
-import { changeStatusUnderLock, enforceRouterAccess, UNCHECKED } from "./account-network.js";
+import { changeStatusUnderLock, enforceRouterAccess, liveSubscriptionIds, UNCHECKED } from "./account-network.js";
 
 export class PauseAccount {
-	constructor({ accountRepository, routerAccessService, auditService, accountProvisioningLock }) {
+	constructor({ accountRepository, subscriptionRepository, routerAccessService, auditService, accountProvisioningLock }) {
 		this.accountRepository = accountRepository;
+		this.subscriptionRepository = subscriptionRepository;
 		this.routerAccessService = routerAccessService;
 		this.auditService = auditService;
 		this.accountProvisioningLock = accountProvisioningLock;
@@ -17,9 +18,12 @@ export class PauseAccount {
 			whileLocked: enforceRouterAccess(this, "pause")
 		});
 
+		// A deliberate block overrides this account's own subscriptions; record which.
+		const blockedSubscriptionIds = await liveSubscriptionIds(this.subscriptionRepository, account.id);
+
 		await this.auditService?.log({
 			actorId, action: "ACCOUNT_PAUSED", entity: "Account", entityId: account.id,
-			oldValue: { status: previousStatus }, newValue: { status: account.status, reason, network }, ip
+			oldValue: { status: previousStatus }, newValue: { status: account.status, reason, blockedSubscriptionIds, network }, ip
 		});
 
 		if (!network.confirmed) {

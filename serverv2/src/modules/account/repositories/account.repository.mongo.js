@@ -260,8 +260,15 @@ export class AccountRepositoryMongo extends BaseRepository {
 
 	// The stored value, even where the account type does not map it (hotspot
 	// records can carry one from older data).
-	async recordRouterAccess(accountId, routerAccess) {
-		await this.model.updateOne({ _id: accountId }, { $set: { routerAccess } });
+	// With ifAttemptId, a result is saved only if no newer attempt has started.
+	async recordRouterAccess(accountId, routerAccess, { ifAttemptId = null } = {}) {
+		const filter = ifAttemptId ? { _id: accountId, "routerAccess.attemptId": ifAttemptId } : { _id: accountId };
+		await this.model.updateOne(filter, { $set: { routerAccess } });
+	}
+
+	async findOtherActiveIdsByWsnId(wsnId, accountId) {
+		const docs = await this.model.find({ wsnId, _id: { $ne: accountId }, status: "active" }).select("_id").lean();
+		return docs.map((d) => String(d._id));
 	}
 
 	async findStoredRouterId(accountId) {

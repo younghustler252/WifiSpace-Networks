@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { unresolvedRouters } from "../../repositories/subscription.repository.mongo.js";
 import { ACCOUNT_STATUSES } from "../../../account/domain/account.enum.js";
 import { NotFoundError, ValidationError, ConflictError } from "../../../../shared/errors/domain.errors.js";
 import { SUBSCRIPTION_ERROR_CODES as CODES, SUBSCRIPTION_STATUSES, DISCONNECTION_STATUSES } from "../../domain/subscription.enum.js";
@@ -63,10 +64,11 @@ export class CancelSubscription {
 		const now = new Date();
 		const disconnection = {
 			status: skipReason ? DISCONNECTION_STATUSES.NOT_REQUIRED : DISCONNECTION_STATUSES.PENDING,
-			reason: skipReason, requestId: crypto.randomUUID(), routers: unfinished ? earlier.routers.filter((r) => r.touched) : [],
+			reason: skipReason, requestId: crypto.randomUUID(), originRequestId: null, routers: unfinished ? unresolvedRouters(earlier.routers) : [],
 			requestedAt: now, completedAt: skipReason ? now : null
 		};
 
+		disconnection.originRequestId = disconnection.requestId;
 		subscription.cancel(cleanReason, { actorId, previousStatus: previous.status });
 		subscription.nextRenewalDate = null;
 

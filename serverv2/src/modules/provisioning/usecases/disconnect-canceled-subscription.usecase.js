@@ -1,5 +1,5 @@
 import { DISCONNECTION_STATUSES as STATUS } from "../../subscription/domain/subscription.enum.js";
-import { linkedRouterIds } from "../services/router-access.service.js";
+import { linkedRouterIds, sharedIdentityEntitlement } from "../services/router-access.service.js";
 import { ACCOUNT_STATUSES } from "../../account/domain/account.enum.js";
 
 const SESSION_REMOVAL_ATTEMPTS = 3;
@@ -73,13 +73,15 @@ export class DisconnectCanceledSubscription {
 			return this._record(subscription, requestId, { status: STATUS.MANUAL_REVIEW, reason: "The account or its WSN ID is missing" });
 		}
 
-		const routerIds = [...new Set([...(await linkedRouterIds(this, account)), ...touched])];
+		// Unresolved routers from earlier attempts stay in scope even if unlinked since.
+		const earlier = previous.filter((r) => r.outcome !== "not_found").map((r) => r.routerId);
+		const routerIds = [...new Set([...(await linkedRouterIds(this, account)), ...touched, ...earlier])];
 		if (!routerIds.length) {
 			return this._record(subscription, requestId, { status: STATUS.MANUAL_REVIEW, reason: "No router is linked to this account, so its identity cannot be established" });
 		}
 
 		const service = this.mikrotikManager.getService(account);
-		const found = await Promise.all(routerIds.map((routerId) => this._inspect(routerId, account, service, touched)));
+		const found = await Promise.all(routerIds.map((routerId) => this._inspect(routerId, account, service, touched, previous.find((r) => r.routerId === routerId))));
 
 		// Saved before any change, so a crash or retry knows what to restore.
 		const intent = await this.subscriptionRepository.recordDisconnection(subscription.id, requestId, {
@@ -113,8 +115,8 @@ export class DisconnectCanceledSubscription {
 		return this._record(subscription, requestId, { status: STATUS.MANUAL_REVIEW, reason: `No linked router has a user named ${account.wsnId}`, routers });
 	}
 
-	async _inspect(routerId, account, service, touched) {
-		const entry = { routerId, name: null, touched: touched.has(routerId) };
+	async _inspect(routerId, account, service, touched, prior) {
+		const entry = { routerId, name: prior?.name ?? null, touched: touched.has(routerId), confirmedAt: prior?.confirmedAt ?? null };
 		try {
 			const router = await this.routerRepository.findById(routerId);
 			if (!router) return { entry: { ...entry, outcome: "router_missing" } };
@@ -122,6 +124,10 @@ export class DisconnectCanceledSubscription {
 
 			const user = await service.getUser(router, account.wsnId);
 			if (!user) return { entry: { ...entry, outcome: "not_found", touched: false } };
+			// Already confirmed off: no write needed.
+			if (isDisabled(user) && !(await service.getActiveSession(router, account.wsnId))) {
+				return { entry: { ...entry, outcome: "disabled", confirmedAt: entry.confirmedAt ?? new Date() } };
+			}
 			return { entry: { ...entry, outcome: "disabling", touched: entry.touched || !isDisabled(user) }, router };
 		} catch (error) {
 			return { entry: { ...entry, outcome: "failed", error: error.message || "Unknown router error" } };
@@ -146,7 +152,7 @@ export class DisconnectCanceledSubscription {
 			if (session) throw new Error("A session is still active");
 			if (!isDisabled(await service.getUser(router, account.wsnId))) throw new Error("The router did not confirm the user is disabled");
 
-			return { ...entry, outcome: "disabled" };
+			return { ...entry, outcome: "disabled", confirmedAt: new Date() };
 		} catch (error) {
 			return { ...entry, outcome: "failed", error: error.message || "Unknown router error" };
 		}
@@ -196,6 +202,7 @@ export class DisconnectCanceledSubscription {
 	// Whether some other subscription entitles this account to be online now.
 	async _mayEnable(subscription) {
 		const account = await this.accountRepository.findById(subscription.accountId);
+		if (account?.wsnId && (await sharedIdentityEntitlement(this, account))) return true;
 		if (account?.status !== ACCOUNT_STATUSES.ACTIVE) return false;
 		return Boolean(await this._entitledSubscription(subscription));
 	}
@@ -240,7 +247,7 @@ export class DisconnectCanceledSubscription {
 			await this.auditService?.log({
 				actorId: null, actorType: "system", action: `SUBSCRIPTION_DISCONNECT_${status.toUpperCase()}`,
 				entity: "Subscription", entityId: subscription.id,
-				newValue: { status, reason, routers: routers ?? [] }
+				newValue: { status, reason, routers: routers ?? [], requestId, originRequestId: subscription.disconnection?.originRequestId ?? requestId }
 			});
 		}
 

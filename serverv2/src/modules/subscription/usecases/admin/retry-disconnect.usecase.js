@@ -25,13 +25,15 @@ export class RetryDisconnect {
 		const updated = await this.subscriptionRepository.restartDisconnection(subscription.id, current?.requestId ?? null, {
 			status: STATUS.PENDING, reason: null, requestId,
 			// Kept so a retry still knows which users it has to restore.
-			routers: current?.routers ?? [], holdsWhileExpiresAt: current?.holdsWhileExpiresAt ?? null, requestedAt: new Date(), completedAt: null
+			routers: current?.routers ?? [], holdsWhileExpiresAt: current?.holdsWhileExpiresAt ?? null,
+			originRequestId: current?.originRequestId ?? current?.requestId ?? requestId, requestedAt: new Date(), completedAt: null
 		});
 		if (!updated) throw new ConflictError("This disconnection was just updated. Reload and try again.", CODES.SUBSCRIPTION_CHANGED);
 
 		await this.auditService?.log({
 			actorId, action: "SUBSCRIPTION_DISCONNECT_RETRY_REQUESTED", entity: "Subscription", entityId: subscription.id,
-			oldValue: { disconnection: current?.status ?? null }, ip
+			oldValue: { disconnection: current?.status ?? null, requestId: current?.requestId ?? null },
+			newValue: { requestId, originRequestId: updated.disconnection.originRequestId }, ip
 		});
 
 		const queued = await this.networkService.cancelDisconnect(updated, { requestId });

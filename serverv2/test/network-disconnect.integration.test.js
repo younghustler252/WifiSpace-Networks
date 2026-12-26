@@ -349,3 +349,27 @@ t("resuming clears the earlier disconnection result", async () => {
 	await act("resumeAccount", account.id);
 	assert.equal(await accessOf(account.id), null);
 });
+
+t("termination is refused while a subscription is live, unless confirmed", async () => {
+	const { account, user } = await setup();
+	await assert.rejects(act("terminateAccount", account.id), /active subscription/);
+	assert.equal(user.disabled, "false");
+	await container.createScope().resolve("terminateAccount")
+		.execute({ actorId: String(ids()), accountId: account.id, confirmEndActiveSubscription: true });
+	assert.equal(user.disabled, "true");
+});
+
+t("a retry keeps its identity and a failed router whose link has gone", async () => {
+	const { account, routers: [up, down] } = await setup(["up", "down"]);
+	down.box.down = true;
+	await assert.rejects(act("suspendAccount", account.id), /not confirmed/);
+	const first = await accessOf(account.id);
+	await mongoose.connection.collection("routerprovisionings").deleteMany({ routerId: new mongoose.Types.ObjectId(down.id) });
+	await assert.rejects(act("suspendAccount", account.id), /not confirmed/);
+	const second = await accessOf(account.id);
+	assert.equal(second.requestId, first.requestId);
+	assert.equal(second.attempt, 2);
+	assert.equal(second.routers.length, 2);
+	const writes = () => fakeClient.log.filter((c) => c.host === "up" && c.command.endsWith("/set")).length;
+	assert.equal(writes(), 1, "the confirmed router is only read on retry");
+});

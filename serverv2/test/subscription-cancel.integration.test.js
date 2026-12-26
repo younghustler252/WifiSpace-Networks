@@ -867,7 +867,7 @@ t("status is rechecked right before the enable command", async () => {
 });
 
 // ---- termination and deletion ----------------------------------------------
-const run = (name, accountId, extra = {}) => container.createScope().resolve(name).execute({ actorId: String(ids()), accountId, ...extra });
+const run = (name, accountId, extra = {}) => container.createScope().resolve(name).execute({ actorId: String(ids()), accountId, confirmEndActiveSubscription: true, ...extra });
 const rawAccount = (id) => mongoose.connection.collection("accounts").findOne({ _id: new mongoose.Types.ObjectId(id) });
 const assertStaysOff = async ({ router, load, manager, user }) => {
 	const subscription = await load();
