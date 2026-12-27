@@ -22,6 +22,7 @@ export class UpdatePaymentStatus {
 
 		if (status === PAYMENT_STATUSES.SUCCESSFUL) {
 			const result = await this.processSuccessfulPayment.execute({ payment, gatewayData: { manuallyConfirmedBy: actorId } });
+			if (result.inFlight) throw new ConflictError("This payment is still being processed. Check it again shortly.", "PAYMENT_IN_PROGRESS");
 
 			if (this.auditService) {
 				await this.auditService.log({

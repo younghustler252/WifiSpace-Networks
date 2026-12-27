@@ -5,7 +5,7 @@ export class AdminController {
 	constructor({
 		adminCreateSubscription, getAllSubscriptions, getSubscriptionById,
 		adminSuspendSubscription, adminResumeSubscription, cancelSubscription, extendSubscription,
-		forceExpireSubscription, resyncSubscription, setAutoRenew
+		forceExpireSubscription, resyncSubscription, setAutoRenew, retryDisconnect
 	}) {
 		this.setAutoRenewUseCase = setAutoRenew;
 		this.adminCreateSubscriptionUseCase = adminCreateSubscription;
@@ -17,6 +17,7 @@ export class AdminController {
 		this.extendSubscriptionUseCase = extendSubscription;
 		this.forceExpireSubscriptionUseCase = forceExpireSubscription;
 		this.resyncSubscriptionUseCase = resyncSubscription;
+		this.retryDisconnectUseCase = retryDisconnect;
 	}
 
 	setAutoRenew = async (req, res) => {
@@ -27,8 +28,8 @@ export class AdminController {
 	};
 
 	createSubscription = async (req, res) => {
-		const subscription = await this.adminCreateSubscriptionUseCase.execute({ actorId: req.user.id, ...req.body, ip: req.ip });
-		return successResponse({ res, data: subscription.toJSON(), message: "Subscription created successfully", statusCode: 201 });
+		const { subscription, provisioning } = await this.adminCreateSubscriptionUseCase.execute({ actorId: req.user.id, ...req.body, ip: req.ip });
+		return successResponse({ res, data: { ...subscription.toJSON(), provisioning }, message: "Subscription created successfully", statusCode: 201 });
 	};
 
 	getAllSubscriptions = async (req, res) => {
@@ -70,9 +71,14 @@ export class AdminController {
 		return successResponse({ res, data: subscription.toJSON(), message: "Subscription canceled successfully" });
 	};
 
+	retryDisconnect = async (req, res) => {
+		const subscription = await this.retryDisconnectUseCase.execute({ actorId: req.user.id, subscriptionId: req.params.id, ip: req.ip });
+		return successResponse({ res, data: subscription.toJSON(), message: "Disconnection queued" });
+	};
+
 	extendSubscription = async (req, res) => {
-		const subscription = await this.extendSubscriptionUseCase.execute({ actorId: req.user.id, subscriptionId: req.params.id, ...req.body, ip: req.ip });
-		return successResponse({ res, data: subscription.toJSON(), message: "Subscription extended successfully" });
+		const { subscription, provisioning } = await this.extendSubscriptionUseCase.execute({ actorId: req.user.id, subscriptionId: req.params.id, ...req.body, ip: req.ip });
+		return successResponse({ res, data: { ...subscription.toJSON(), provisioning }, message: "Subscription extended successfully" });
 	};
 
 	forceExpireSubscription = async (req, res) => {

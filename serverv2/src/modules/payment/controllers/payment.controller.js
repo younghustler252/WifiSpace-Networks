@@ -20,9 +20,9 @@ export class PaymentController {
 		const result = await this.chargeSavedCardUseCase.execute({ userId: req.user.id, ...req.body });
 		return successResponse({
 			res,
-			data: { payment: result.payment.toJSON(), card: result.card, provisioning: result.outcome?.provisioning ?? null },
-			message: "Payment successful",
-			statusCode: 201
+			data: { payment: result.payment.toJSON(), card: result.card, provisioning: result.outcome?.provisioning ?? null, inFlight: Boolean(result.outcome?.inFlight) },
+			message: result.outcome?.inFlight ? "Payment received and still being confirmed" : "Payment successful",
+			statusCode: result.outcome?.inFlight ? 202 : 201
 		});
 	};
 

@@ -5,7 +5,7 @@ import { validate } from "../../../infrastructure/middleware/validate.middleware
 import { requireStaff, requireSuperAdmin, requireOwnerOrStaff } from "../../../infrastructure/middleware/rbac.middleware.js";
 import {
 	requestAccountSchema, adminCreateAccountSchema, rejectAccountSchema,
-	pauseAccountSchema, transferAccountSchema, addDeviceSchema, adoptIpoeAccountSchema, changeWsnIdSchema, setRouterPasswordSchema, changeAccessMethodSchema, updateAccountSchema, reconcileIpoeSchema
+	pauseAccountSchema, terminateAccountSchema, transferAccountSchema, addDeviceSchema, adoptIpoeAccountSchema, changeWsnIdSchema, setRouterPasswordSchema, changeAccessMethodSchema, updateAccountSchema, reconcileIpoeSchema
 } from "../validators/account.validators.js";
 
 const router = Router();
@@ -44,7 +44,7 @@ adminRouter.patch("/:id/reject", validate(rejectAccountSchema), asyncHandler(adm
 adminRouter.patch("/:id/suspend", asyncHandler(adminController.suspendAccount));
 adminRouter.patch("/:id/pause", validate(pauseAccountSchema), asyncHandler(adminController.pauseAccount));
 adminRouter.patch("/:id/resume", asyncHandler(adminController.resumeAccount));
-adminRouter.patch("/:id/terminate", validate(pauseAccountSchema), asyncHandler(adminController.terminateAccount));
+adminRouter.patch("/:id/terminate", validate(terminateAccountSchema), asyncHandler(adminController.terminateAccount));
 adminRouter.patch("/:id/transfer", requireSuperAdmin, validate(transferAccountSchema), asyncHandler(adminController.transferAccount));
 adminRouter.delete("/:id", requireSuperAdmin, asyncHandler(adminController.deleteAccount));
 

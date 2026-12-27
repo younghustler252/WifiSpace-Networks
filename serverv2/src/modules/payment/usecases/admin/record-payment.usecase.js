@@ -1,6 +1,6 @@
 // payment/usecases/admin/record-payment.usecase.js — generalized for renewal too
 import crypto from "crypto";
-import { NotFoundError, ValidationError } from "../../../../shared/errors/domain.errors.js";
+import { NotFoundError, ValidationError, ConflictError } from "../../../../shared/errors/domain.errors.js";
 import { PAYMENT_ACTIONS, PAYMENT_STATUSES, PAYMENT_GATEWAYS } from "../../domain/payment.enum.js";
 import { PLAN_ERROR_CODES } from "../../../plan/domain/plan.enum.js";
 import { ACCOUNT_ERROR_CODES } from "../../../account/domain/account.enum.js";
@@ -67,6 +67,7 @@ export class RecordPayment {
 
 		const created = await this.paymentRepository.create(payment);
 		const result = await this.processSuccessfulPayment.execute({ payment: created, gatewayData: { channel: paymentChannel } });
+		if (result.inFlight) throw new ConflictError("This payment is still being processed. Check it again shortly.", "PAYMENT_IN_PROGRESS");
 
 		if (this.auditService) {
 			await this.auditService.log({

@@ -1,4 +1,7 @@
 import { successResponse, paginatedResponse } from "../../../shared/utils/api-response.js";
+import { userHasPermission } from "../../../shared/utils/permissions.js";
+import { PERMISSION } from "../../../shared/constants/permissions.js";
+import { ForbiddenError } from "../../../shared/errors/domain.errors.js";
 
 export class AdminController {
 	constructor({
@@ -126,6 +129,10 @@ export class AdminController {
 	};
 
 	terminateAccount = async (req, res) => {
+		// Ending a live subscription this way needs the same right as canceling it.
+		if (req.body?.confirmEndActiveSubscription && !userHasPermission(req.user, PERMISSION.SUBSCRIPTION.CANCEL)) {
+			throw new ForbiddenError("Only a user who can cancel subscriptions may end an active one by terminating the account");
+		}
 		const account = await this.terminateAccountUseCase.execute({ actorId: req.user.id, accountId: req.params.id, ...req.body, ip: req.ip });
 		return successResponse({ res, data: account.toJSON(), message: "Account terminated successfully" });
 	};
@@ -146,7 +153,10 @@ export class AdminController {
 	};
 
 	deleteAccount = async (req, res) => {
-		const result = await this.deleteAccountUseCase.execute({ actorId: req.user.id, accountId: req.params.id, ip: req.ip });
+		const result = await this.deleteAccountUseCase.execute({
+			actorId: req.user.id, accountId: req.params.id, manualRouterCheck: req.body?.manualRouterCheck === true,
+			confirmEndActiveSubscription: req.body?.confirmEndActiveSubscription === true, ip: req.ip
+		});
 		return successResponse({ res, message: result.message });
 	};
 }

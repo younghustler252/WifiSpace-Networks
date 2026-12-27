@@ -194,7 +194,8 @@ export function PlanCheckout() {
 			return;
 		}
 
-		toastWithProvisioning(`Paid with ${cardLabel(res.data.card)}`, res.data);
+		if (res.data.inFlight) toast.info("Payment received", { description: "It is still being confirmed. Your plan updates shortly." });
+		else toastWithProvisioning(`Paid with ${cardLabel(res.data.card)}`, res.data);
 		nav.push("/overview");
 	}
 

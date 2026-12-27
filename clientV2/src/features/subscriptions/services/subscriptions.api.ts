@@ -37,7 +37,9 @@ export const adminSubscriptionsApi = {
 		withMessages(API.patch<Subscription>(`${ADMIN}/${id}/change-plan`, { newPlanId }, withIdempotency(key))),
 	suspend: (id: string, reason?: string) => withMessages(API.patch<Subscription>(`${ADMIN}/${id}/suspend`, { reason })),
 	resume: (id: string) => withMessages(API.patch<Subscription>(`${ADMIN}/${id}/resume`)),
-	cancel: (id: string, reason?: string) => withMessages(API.patch<Subscription>(`${ADMIN}/${id}/cancel`, { reason })),
+	cancel: (id: string, reason: string, confirmMistake?: boolean) =>
+		withMessages(API.patch<Subscription>(`${ADMIN}/${id}/cancel`, { reason, confirmMistake })),
+	retryDisconnect: (id: string) => withMessages(API.post<Subscription>(`${ADMIN}/${id}/retry-disconnect`, {})),
 	extend: (id: string, days: number, reason?: string, key?: string) =>
 		withMessages(API.patch<Subscription>(`${ADMIN}/${id}/extend`, { days, reason }, withIdempotency(key))),
 	forceExpire: (id: string, reason?: string) => withMessages(API.patch<Subscription>(`${ADMIN}/${id}/force-expire`, { reason })),

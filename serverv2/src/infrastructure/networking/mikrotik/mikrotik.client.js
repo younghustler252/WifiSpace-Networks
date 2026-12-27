@@ -1,5 +1,6 @@
 import { RouterOSAPI } from "node-routeros";
 import PQueue from "p-queue";
+import { routerGuard } from "./lock-context.js";
 
 const DEFAULT_TIMEOUT_MS = 5000;
 
@@ -57,6 +58,8 @@ export class MikrotikClient {
 	) {
 		const key = this.getRouterKey(router);
 		const queue = this.getQueue(key);
+		// Captured here: the queue may run the task in another caller's context.
+		const guard = routerGuard(command, params);
 
 		return queue.add(async () => {
 			for (let attempt = 1; attempt <= retries; attempt++) {
@@ -68,6 +71,9 @@ export class MikrotikClient {
 						connection =
 							await this.connect(router);
 					}
+
+					// Checked before every attempt, right before sending.
+					if (guard) await guard();
 
 					return await this.withTimeout(
 						connection.write(command, params),
@@ -87,6 +93,8 @@ export class MikrotikClient {
 					if (error?.errno === "UNKNOWNREPLY" && /!empty/i.test(error?.message || "")) {
 						return [];
 					}
+
+					if (error?.code === "LOCK_LOST" || error?.code === "NOT_ENTITLED") throw error;
 
 					this.connections.delete(key);
 

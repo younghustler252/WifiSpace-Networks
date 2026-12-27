@@ -85,6 +85,10 @@ export class PaymentMapper {
             data[f] = payment[f];
         }
 
+        // A sparse unique index skips a missing key but not a null or empty one,
+        // so a payment without a key must not store the field at all.
+        if (!data.idempotencyKey?.trim()) delete data.idempotencyKey;
+
         return Object.fromEntries(
             Object.entries(data).filter(([, v]) => v !== undefined)
         );

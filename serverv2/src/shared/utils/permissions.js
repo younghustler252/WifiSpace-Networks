@@ -1,7 +1,7 @@
 import { PERMISSION } from "../constants/permissions.js";
 import { USER_ROLE } from "../../modules/user/domain/user.enum.js";
 
-const SUPERADMIN_ONLY = new Set([PERMISSION.PAYMENT.MARK_DUPLICATE]);
+const SUPERADMIN_ONLY = new Set([PERMISSION.PAYMENT.MARK_DUPLICATE, PERMISSION.SUBSCRIPTION.CANCEL]);
 
 export const userHasPermission = (user, permission) => {
 	const granted = user?.permissions;
