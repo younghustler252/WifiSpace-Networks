@@ -410,3 +410,38 @@ t("the hotspot status check applies a successful, unprocessed payment", async ()
 	assert.equal(inDays((await read(sub)).expiresAt), 40);
 	assert.equal((await stored(id)).processedAt.getTime(), paidAt.getTime(), "reporting date unchanged");
 });
+
+// ---- idempotency keys ------------------------------------------------------
+t("several manual cash payments without an idempotency key can be recorded", async () => {
+	await Payment.init(); // the real unique sparse index
+	const index = (await Payment.collection.indexes()).find((i) => i.key.idempotencyKey);
+	assert.deepEqual([index.unique, index.sparse], [true, true]);
+
+	const account = await makeAccount();
+	const planId = await makePlan();
+	const record = () => container.createScope().resolve("recordPayment")
+		.execute({ actorId: String(ids()), accountId: account.id, planId, paymentChannel: "cash" });
+	for (let i = 0; i < 3; i++) await record();
+
+	const saved = await Payment.collection.find({ accountId: new mongoose.Types.ObjectId(account.id) }).toArray();
+	assert.equal(saved.length, 3);
+	assert.ok(saved.every((p) => !("idempotencyKey" in p) && p.status === "successful" && p.businessProcessed));
+});
+
+t("non-empty idempotency keys stay unique; empty ones are not stored", async () => {
+	await Payment.init();
+	const repo = paymentsRepo();
+	const account = await makeAccount();
+	const planId = await makePlan();
+	const template = await repo.findById(await makePayment(account, planId));
+	const create = (idempotencyKey) => {
+		const copy = Object.assign(Object.create(Object.getPrototypeOf(template)), template);
+		return repo.create(Object.assign(copy, { id: undefined, gatewayReference: `K-${ids()}`, idempotencyKey }));
+	};
+
+	await create("same-key");
+	await assert.rejects(create("same-key"), (e) => e.code === 11000);
+	for (const empty of [null, null, "", "", "   "]) await create(empty);
+	assert.equal(await Payment.collection.countDocuments({ idempotencyKey: { $in: [null, "", "   "] } }), 5);
+	assert.equal(await Payment.collection.countDocuments({ idempotencyKey: { $exists: true } }), 2);
+});
