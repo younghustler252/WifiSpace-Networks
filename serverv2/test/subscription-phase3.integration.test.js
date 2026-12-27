@@ -445,3 +445,24 @@ t("non-empty idempotency keys stay unique; empty ones are not stored", async () 
 	assert.equal(await Payment.collection.countDocuments({ idempotencyKey: { $in: [null, "", "   "] } }), 5);
 	assert.equal(await Payment.collection.countDocuments({ idempotencyKey: { $exists: true } }), 2);
 });
+
+// ---- webhook ---------------------------------------------------------------
+t("the webhook accepts an empty processor result and still rejects an in-progress one", async () => {
+	const { HandleWebhook } = await import("../src/modules/payment/usecases/system/handle-webhook.usecase.js");
+	const { account, planId } = await renewable();
+	const id = await makePayment(account, planId);
+	const { gatewayReference } = await stored(id);
+	const deliver = (outcome) => new HandleWebhook({
+		paymentRepository: paymentsRepo(),
+		paymentGatewayRegistry: { get: () => ({
+			verifyWebhookSignature: () => true,
+			parseWebhookEvent: () => ({ kind: "payment", reference: gatewayReference, status: "successful", amountKobo: 100000 })
+		}) },
+		processSuccessfulPayment: { execute: async () => outcome },
+		auditService: null
+	}).execute({ gateway: "paystack", rawBody: "{}", signature: "s", payload: {} });
+
+	assert.deepEqual(await deliver(undefined), { handled: true });
+	await assert.rejects(deliver({ inFlight: true }), (e) => e.code === "PAYMENT_IN_PROGRESS");
+	assert.deepEqual(await deliver({ alreadyProcessed: true }), { handled: true, alreadyProcessed: true });
+});

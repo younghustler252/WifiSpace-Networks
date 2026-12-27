@@ -49,7 +49,7 @@ export class HandleWebhook {
 				payment, gatewayData: { channel: event.channel, authorization: event.authorization, customerEmail: event.customerEmail }
 			});
 			// A non-2xx makes the gateway send it again, in case the holder fails.
-			if (result.inFlight) throw new ConflictError("This payment is still being processed. Check it again shortly.", "PAYMENT_IN_PROGRESS");
+			if (result?.inFlight) throw new ConflictError("This payment is still being processed. Check it again shortly.", "PAYMENT_IN_PROGRESS");
 			return { handled: true, ...result };
 		}
 
