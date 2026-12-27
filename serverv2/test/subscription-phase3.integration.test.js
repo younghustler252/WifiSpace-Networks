@@ -442,7 +442,10 @@ t("non-empty idempotency keys stay unique; empty ones are not stored", async () 
 	await create("same-key");
 	await assert.rejects(create("same-key"), (e) => e.code === 11000);
 	for (const empty of [null, null, "", "", "   "]) await create(empty);
-	assert.equal(await Payment.collection.countDocuments({ idempotencyKey: { $in: [null, "", "   "] } }), 5);
+	// $exists matters: a null match alone would also count documents with no field.
+	// $not /\S/ covers null, empty and any whitespace-only value.
+	assert.equal(await Payment.collection.countDocuments({ idempotencyKey: { $exists: true, $not: /\S/ } }), 0);
+	assert.equal(await Payment.collection.countDocuments({ idempotencyKey: { $exists: false } }), 5);
 	assert.equal(await Payment.collection.countDocuments({ idempotencyKey: { $exists: true } }), 2);
 });
 
