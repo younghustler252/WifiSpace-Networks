@@ -90,6 +90,10 @@ export const pauseAccountSchema = z.object({
 	note: z.string().optional()
 });
 
+export const terminateAccountSchema = pauseAccountSchema.extend({
+	confirmEndActiveSubscription: z.boolean().optional()
+});
+
 export const transferAccountSchema = z.object({
 	newOwnerId: z.string().min(1)
 });

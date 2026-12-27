@@ -51,11 +51,14 @@ function ExtendDialog({ subscription, onClose }: DialogProps) {
 
 	const parsed = Number(days);
 	const valid = days.trim() !== "" && Number.isInteger(parsed) && parsed !== 0;
-	const active = getSubscriptionPhase(subscription) === "active";
+	// The time the dialog opened, so rendering stays pure.
+	const [now] = useState(() => Date.now());
+	// Mirrors Subscription.extend() on the server.
+	const expiry = subscription.expiresAt ? new Date(subscription.expiresAt).getTime() : null;
+	const fromExpiry =
+		parsed < 0 || subscription.status === "suspended" || (subscription.status === "active" && expiry !== null && expiry > now);
 	const preview =
-		valid && active && subscription.expiresAt
-			? new Date(new Date(subscription.expiresAt).getTime() + parsed * DAY_MS).toISOString()
-			: null;
+		valid ? new Date((fromExpiry && expiry !== null ? expiry : now) + parsed * DAY_MS).toISOString() : null;
 
 	return (
 		<ConfirmDialog
@@ -76,7 +79,7 @@ function ExtendDialog({ subscription, onClose }: DialogProps) {
 					idempotencyKey,
 				});
 				if (!res.success) return settleFailure(res);
-				toast.success(`${parsed > 0 ? "Added" : "Removed"} ${Math.abs(parsed)} day${Math.abs(parsed) === 1 ? "" : "s"}`);
+				toastWithProvisioning(`${parsed > 0 ? "Added" : "Removed"} ${Math.abs(parsed)} day${Math.abs(parsed) === 1 ? "" : "s"}`, res.data);
 			}}
 		>
 			<div className="space-y-4">
@@ -342,29 +345,61 @@ function ResumeDialog({ subscription, onClose }: DialogProps) {
 	);
 }
 
+function RetryDisconnectDialog({ subscription, onClose }: DialogProps) {
+	const { retryDisconnect } = useAdminSubscriptionActions();
+
+	return (
+		<ConfirmDialog
+			open
+			onOpenChange={(open) => !open && onClose()}
+			title="Retry disconnection?"
+			description="Checks the routers again for this account and disables its user. A newer active subscription is left alone."
+			confirmLabel="Retry"
+			onConfirm={async () => {
+				const res = await retryDisconnect.mutateAsync({ id: subscription.id });
+				if (!res.success) return settleFailure(res);
+				toast.success("Disconnection queued");
+			}}
+		/>
+	);
+}
+
 function EndDialog({ subscription, action, onClose }: DialogProps & { action: "cancel" | "force-expire" }) {
 	const { cancel, forceExpire } = useAdminSubscriptionActions();
 	const [reason, setReason] = useState("");
 	const isForce = action === "force-expire";
+	const isExpired = subscription.status === "expired";
 
 	return (
 		<ConfirmDialog
 			open
 			onOpenChange={(open) => !open && onClose()}
 			destructive
-			requireText={isForce ? "expire" : undefined}
+			requireText={isForce ? "expire" : isExpired ? "mistake" : undefined}
+			confirmDisabled={!isForce && reason.trim().length < 3}
 			title={isForce ? "Force expire now?" : "Cancel subscription?"}
 			description={
 				isForce
 					? "This ends access immediately and the customer goes offline right now."
-					: "The subscription is canceled and won't renew. The customer will need a new plan to get back online."
+					: isExpired
+						? "Only cancel an expired subscription to correct an administrative mistake. A reason is required. No refund is made."
+						: "Takes effect immediately. A reason is required. No refund is made. Another active subscription on this account stays online."
 			}
 			confirmLabel={isForce ? "Force expire" : "Cancel subscription"}
 			onConfirm={async () => {
-				const mutation = isForce ? forceExpire : cancel;
-				const res = await mutation.mutateAsync({ id: subscription.id, reason: reason.trim() || undefined });
+				const res = isForce
+					? await forceExpire.mutateAsync({ id: subscription.id, reason: reason.trim() || undefined })
+					: await cancel.mutateAsync({ id: subscription.id, reason: reason.trim(), confirmMistake: isExpired || undefined });
 				if (!res.success) return settleFailure(res);
-				toast.success(isForce ? "Subscription expired" : "Subscription canceled");
+				if (isForce) {
+					toast.success("Subscription expired");
+					return;
+				}
+				// Never claim the customer is offline here: the router work happens later.
+				const network = (res.data as Subscription | undefined)?.disconnection?.status;
+				if (network === "failed") toast.error("Subscription canceled, but the disconnection failed. Retry it.");
+				else if (network === "pending") toast.success("Subscription canceled. Disconnection is pending.");
+				else toast.success("Subscription canceled");
 			}}
 		>
 			<ReasonField value={reason} onChange={setReason} />
@@ -388,11 +423,12 @@ export function SubscriptionActionDialog({ action, subscription, onClose }: Subs
 			return <SuspendDialog subscription={subscription} onClose={onClose} />;
 		case "resume":
 			return <ResumeDialog subscription={subscription} onClose={onClose} />;
-		case "cancel":
-		
 		case "usage":
 			return <SubscriptionUsageDialog subscription={subscription} onClose={onClose} />;
 
+		case "retry-disconnect":
+			return <RetryDisconnectDialog subscription={subscription} onClose={onClose} />;
+		case "cancel":
 		case "force-expire":
 			return <EndDialog subscription={subscription} action={action} onClose={onClose} />;
 	}

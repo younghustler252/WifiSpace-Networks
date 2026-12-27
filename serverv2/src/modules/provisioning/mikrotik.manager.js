@@ -9,9 +9,13 @@ function normalizeMac(value) {
 function cleanComment(value) {
 	return String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
 }
+import { lockContext } from "../../infrastructure/networking/mikrotik/lock-context.js";
+import { ACCOUNT_STATUSES } from "../account/domain/account.enum.js";
 
 export class MikrotikManager {
-	constructor({ accountRepository, routerRepository, hotspotService, pppoeService, routerProvisioningRepository, userRepository }) {
+	constructor({ accountRepository, routerRepository, hotspotService, pppoeService, routerProvisioningRepository, userRepository, subscriptionRepository, accountProvisioningLock }) {
+		this.subscriptionRepository = subscriptionRepository;
+		this.accountProvisioningLock = accountProvisioningLock;
 		this.userRepository = userRepository;
 		this.accountRepository = accountRepository;
 		this.routerRepository = routerRepository;
@@ -20,7 +24,90 @@ export class MikrotikManager {
 		this.routerProvisioningRepository = routerProvisioningRepository;
 	}
 
-	async provision(subscription, metadata = {}) {
+	// provision, resume, moveRouter and switchAccessMethod are the only ways a
+	// router user gets enabled. Each takes the account lock, and checks the
+	// subscription again after getting it.
+	provision(subscription, metadata = {}) {
+		return this._locked(subscription, () => this._provisionIfEntitled(subscription, metadata));
+	}
+
+	resume(subscription, metadata = {}) {
+		return this._locked(subscription, () => this._whileEntitled(subscription, () => this._resume(subscription, metadata)));
+	}
+
+	suspend(subscription, metadata = {}) {
+		return this._locked(subscription, async () =>
+			(await this._isStaleSuspend(subscription, metadata)) ? { success: true, skipped: "superseded" } : this._suspend(subscription, metadata)
+		);
+	}
+
+	moveRouter(subscription, metadata = {}) {
+		return this._unlessClosed(subscription, () => this._moveRouter(subscription, metadata));
+	}
+
+	switchAccessMethod(subscription, metadata = {}) {
+		return this._unlessClosed(subscription, () => this._switchAccessMethod(subscription, metadata));
+	}
+
+	// Both remove router users, so neither runs for a terminated or deleted account.
+	_unlessClosed(subscription, work) {
+		return this._locked(subscription, async () => {
+			const account = await this.accountRepository.findById(subscription.accountId);
+			return !account || account.status === ACCOUNT_STATUSES.TERMINATED ? { success: true, skipped: "superseded" } : work();
+		});
+	}
+
+	_locked(subscription, work) {
+		return this.accountProvisioningLock.withLock(subscription.accountId, work);
+	}
+
+	// The account must be active AND this subscription must grant access.
+	async _mayEnable(subscription) {
+		const current = await this.subscriptionRepository.findById(subscription.id);
+		if (!current?.grantsAccess()) return false;
+		const account = await this.accountRepository.findById(current.accountId);
+		return account?.status === ACCOUNT_STATUSES.ACTIVE;
+	}
+
+	// Checks now, and again right before every command that enables access.
+	async _whileEntitled(subscription, work) {
+		const skipped = { success: true, skipped: "not_entitled" };
+		if (!(await this._mayEnable(subscription))) return skipped;
+
+		const assertMayEnable = async () => {
+			if (!(await this._mayEnable(subscription))) {
+				throw Object.assign(new Error("No longer entitled to access"), { code: "NOT_ENTITLED" });
+			}
+		};
+		try {
+			return await lockContext.run({ ...lockContext.getStore(), assertMayEnable }, work);
+		} catch (error) {
+			if (error.code === "NOT_ENTITLED") return skipped;
+			throw error;
+		}
+	}
+
+	_provisionIfEntitled(subscription, metadata) {
+		return this._whileEntitled(subscription, () => this._provision(subscription, metadata));
+	}
+
+	// A queued disconnection that has since been overtaken.
+	async _isStaleSuspend(subscription, metadata) {
+		const account = await this.accountRepository.findById(subscription.accountId);
+		if (account?.status !== ACCOUNT_STATUSES.ACTIVE) return false;
+		// Queued because the account was suspended or paused, and it is active again.
+		if (metadata.accountStatusChange) return true;
+
+		const current = await this.subscriptionRepository.findById(subscription.id);
+		// An expiry disconnection for a subscription since extended or renewed.
+		if (metadata.dueToExpiry && current?.grantsAccess()) return true;
+		// Deliberate suspensions of a live subscription (data cap) still apply.
+		if (current?.grantsAccess()) return false;
+		const all = await this.subscriptionRepository.findByAccountId(subscription.accountId);
+		return all.some((other) => other.id !== subscription.id && other.grantsAccess());
+	}
+
+	async _provision(subscription, metadata = {}) {
 		const context = await this.loadContext(subscription, metadata, { withPassword: true });
 		const { account } = context;
 		let { router } = context;
@@ -104,7 +191,7 @@ export class MikrotikManager {
 		return { autoConnected: true, method: "ppp_secret" };
 	}
 	
-	async suspend(subscription, metadata = {}) {
+	async _suspend(subscription, metadata = {}) {
 		const { account, router } = await this.loadContext(subscription, metadata);
 		const service = this.getService(account);
 
@@ -164,7 +251,7 @@ export class MikrotikManager {
 		return null;
 	}
 
-	async moveRouter(subscription, metadata = {}) {
+	async _moveRouter(subscription, metadata = {}) {
 		const fromRouterId = metadata.fromRouterId;
 		if (!fromRouterId) throw new Error("fromRouterId is required");
 
@@ -172,7 +259,7 @@ export class MikrotikManager {
 		if (!account) throw new Error("Account not found");
 
 		let result = { success: true };
-		if (metadata.provisionNew) result = await this.provision(subscription, metadata);
+		if (metadata.provisionNew) result = await this._provisionIfEntitled(subscription, metadata);
 
 		const current = await this.accountRepository.findById(subscription.accountId);
 		if (String(current.routerId) === String(fromRouterId)) return result;
@@ -200,7 +287,7 @@ export class MikrotikManager {
 		}
 	}
 
-	async switchAccessMethod(subscription, metadata = {}) {
+	async _switchAccessMethod(subscription, metadata = {}) {
 		const { account, router } = await this.loadContext(subscription, metadata);
 		const fromAccessMethod = metadata.fromAccessMethod;
 		if (!fromAccessMethod) throw new Error("fromAccessMethod is required");
@@ -218,7 +305,7 @@ export class MikrotikManager {
 
 		if (!metadata.provisionNew) return { success: true, removedOnly: true };
 
-		return this.provision(subscription, metadata);
+		return this._provisionIfEntitled(subscription, metadata);
 	}
 
 	async changePassword(subscription, password, metadata = {}) {
@@ -274,7 +361,7 @@ export class MikrotikManager {
 		return { account, router };
 	}
 
-	async resume(subscription, metadata = {}) {
+	async _resume(subscription, metadata = {}) {
 		const { account, router } = await this.loadContext(subscription, metadata, { withPassword: Boolean(metadata.ipAddress) });
 		const service = this.getService(account);
 

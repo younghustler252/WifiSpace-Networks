@@ -103,6 +103,8 @@ export class PayWithWallet {
 		try {
 			outcome = await this.processSuccessfulPayment.execute({ payment, gatewayData: { channel: "wallet" } });
 		} catch (error) {
+			// The time was already granted: refunding would give it away.
+			if (error.subscriptionApplied) throw error;
 			await this.walletRepository.apply({
 				userId,
 				type: WALLET_TX_TYPES.CREDIT,

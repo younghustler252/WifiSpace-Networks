@@ -1,4 +1,4 @@
-import { SUBSCRIPTION_STATUSES, SUBSCRIPTION_STATUS_LIST, RENEWAL_STRATEGIES, MIKROTIK_SYNC_STATUSES } from "./subscription.enum.js";
+import { SUBSCRIPTION_STATUSES, SUBSCRIPTION_STATUS_LIST, RENEWAL_STRATEGIES, MIKROTIK_SYNC_STATUSES, SUBSCRIPTION_ERROR_CODES } from "./subscription.enum.js";
 import { ValidationError } from "../../../shared/errors/domain.errors.js";
 
 export class Subscription {
@@ -14,7 +14,7 @@ export class Subscription {
 		autoRenewMethod = "wallet", autoRenewCardId = null, autoRenewAttempts = 0, lastAutoRenewAttemptAt = null, lastAutoRenewError = null, autoRenewFailureNotifiedAt = null,
 		lastPaymentId = null, lastPaymentDate = null, lastPaymentAmount = null,
 		suspendedAt = null, totalSuspendedDuration = 0, suspensionReason = null,
-		canceledAt = null, cancellationReason = null,
+		canceledAt = null, cancellationReason = null, disconnection = null,
 		bonusDays = 0, manualAdjustmentDays = 0,
 		mikrotikStatus = MIKROTIK_SYNC_STATUSES.PENDING, mikrotikLastSyncAt = null, mikrotikError = null,
 		remindersSent = [], events = [],
@@ -37,7 +37,7 @@ export class Subscription {
 			autoRenewMethod, autoRenewCardId, autoRenewAttempts, lastAutoRenewAttemptAt, lastAutoRenewError, autoRenewFailureNotifiedAt,
 			lastPaymentId, lastPaymentDate, lastPaymentAmount,
 			suspendedAt, totalSuspendedDuration, suspensionReason,
-			canceledAt, cancellationReason, bonusDays, manualAdjustmentDays,
+			canceledAt, cancellationReason, disconnection, bonusDays, manualAdjustmentDays,
 			mikrotikStatus, mikrotikLastSyncAt, mikrotikError,
 			remindersSent, events, createdAt, updatedAt
 		});
@@ -259,6 +259,10 @@ export class Subscription {
 		this._recordEvent(type, metadata);
 	}
 	extend(days, reason = null) {
+		if ([SUBSCRIPTION_STATUSES.PENDING, SUBSCRIPTION_STATUSES.CANCELED].includes(this.status)) {
+			throw new ValidationError(`A ${this.status} subscription cannot be extended`, SUBSCRIPTION_ERROR_CODES.INVALID_EXTENSION_DAYS);
+		}
+
 		const now = new Date();
 		const previousExpiresAt = this.expiresAt;
 
@@ -267,8 +271,9 @@ export class Subscription {
 			this.expiresAt &&
 			new Date(this.expiresAt) > now;
 
+		// A suspended subscription keeps the time it already had.
 		const anchor =
-			days < 0 || stillRunning
+			days < 0 || stillRunning || this.status === SUBSCRIPTION_STATUSES.SUSPENDED
 				? new Date(this.expiresAt ?? now)
 				: now;
 
@@ -340,11 +345,13 @@ export class Subscription {
 		this.currentPeriodEnd = this.expiresAt;
 	}
 
-	cancel(reason = null) {
+	cancel(reason = null, { actorId = null, previousStatus = this.status } = {}) {
 		const now = new Date();
 
 		this._recordEvent("canceled", {
 			reason,
+			actorId,
+			previousStatus,
 			previousExpiresAt: this.expiresAt
 		});
 
@@ -379,6 +386,13 @@ export class Subscription {
 		return this.status === SUBSCRIPTION_STATUSES.ACTIVE &&
 			this.expiresAt &&
 			new Date() < new Date(this.expiresAt);
+	}
+
+	// True while this subscription entitles the account to be online,
+	// including the grace period.
+	grantsAccess(now = new Date()) {
+		if (this.status !== SUBSCRIPTION_STATUSES.ACTIVE || !this.expiresAt) return false;
+		return new Date(this.graceEndsAt ?? this.expiresAt) > now || new Date(this.expiresAt) > now;
 	}
 
 	isInGracePeriod() {

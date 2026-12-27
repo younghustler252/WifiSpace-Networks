@@ -1,4 +1,4 @@
-import { NotFoundError, ValidationError } from "../../../../shared/errors/domain.errors.js";
+import { NotFoundError, ValidationError, ConflictError } from "../../../../shared/errors/domain.errors.js";
 import { SUBSCRIPTION_ERROR_CODES } from "../../domain/subscription.enum.js";
 
 export class AdminSuspendSubscription {
@@ -19,9 +19,7 @@ export class AdminSuspendSubscription {
 		subscription.suspend(reason);
 		const updated = await this.subscriptionRepository.update(subscription.id, subscription);
 
-		await this.networkService.suspend(subscription).catch((err) =>
-			console.error("[AdminSuspendSubscription] Network suspension failed:", err.message)
-		);
+		const network = await this.networkService.suspend(subscription);
 
 		if (this.auditService) {
 			await this.auditService.log({
@@ -30,6 +28,9 @@ export class AdminSuspendSubscription {
 			});
 		}
 
+		if (!network.success) {
+			throw new ConflictError("Subscription suspended, but its disconnection could not be queued. Retry the disconnection.", "DISCONNECTION_NOT_QUEUED");
+		}
 		return updated;
 	}
 }

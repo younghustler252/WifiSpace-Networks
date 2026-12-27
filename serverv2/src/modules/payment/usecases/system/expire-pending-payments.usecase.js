@@ -19,8 +19,8 @@ export class ExpirePendingPayments {
 				const result = await provider.verifyTransaction(payment.gatewayReference);
 
 				if (result.status === "successful") {
-					await this.processSuccessfulPayment.execute({ payment, gatewayData: { channel: result.raw?.channel, authorization: result.raw?.authorization, customerEmail: result.raw?.customer?.email } });
-					reconciled++;
+					const outcome = await this.processSuccessfulPayment.execute({ payment, gatewayData: { channel: result.raw?.channel, authorization: result.raw?.authorization, customerEmail: result.raw?.customer?.email } });
+					if (!outcome?.inFlight) reconciled++;
 					continue;
 				}
 			} catch (error) {

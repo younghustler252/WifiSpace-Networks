@@ -136,10 +136,10 @@ test("duplicate records cannot be deleted or have their processing lock touched"
 	});
 	const repo = repoWith(model);
 	await repo.delete(ids.candidate);
-	await repo.releaseProcessingLock(ids.candidate);
+	await repo.releaseProcessingLock(ids.candidate, "token");
 
 	assert.deepEqual(model.calls.find(([n]) => n === "findOneAndDelete")[1], { _id: ids.candidate, status: { $ne: "duplicate" } });
-	assert.deepEqual(model.calls.find(([n]) => n === "updateOne")[1], { _id: ids.candidate, status: { $ne: "duplicate" } });
+	assert.deepEqual(model.calls.find(([n]) => n === "updateOne")[1], { _id: ids.candidate, status: { $ne: "duplicate" }, processingLockToken: "token" });
 });
 
 test("marking a processed successful payment matches the processed flag it was checked with", async () => {
